@@ -1,0 +1,16 @@
+- insert:
+    - id: mcp-godot-mcp-full
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: godot_mcp_full
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args:
+          - 'C:\Users\danie\AppData\Local\Programs\GodotMCPFull\node_modules\@tugcantopaloglu\godot-mcp\build\index.js'
+        env:
+          GODOT_PATH: 'C:\Users\danie\Desktop\Godot_v4.8-stable_win64.exe'
+          GODOT_MCP_ALLOWED_DIRS: 'C:\Users\danie\Desktop\untitled_game'
+        toolLoading: on-demand
+        toolCallTimeoutMs: 180000
+        startupTimeoutMs: 30000
+        failOnStartupError: true

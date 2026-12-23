@@ -1,0 +1,9 @@
+Game Detail
+
+population and citizens:
+-Citizens are born, grow older and eventually die.
+-Citizens need food, water, housing and healthcare.
+-can have different professions and jobs.
+-Families can form and have children.
+-Citizens can move into or leave the kingdom.
+-Unemployment affects the economy and other people.

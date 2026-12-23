@@ -1,0 +1,12 @@
+CLASS RULES
+
+- Everything is written ONLY in GDScript.
+- Everything uses object-oriented programming only.
+- All items and every game object are based on classes and class systems.
+- Always use a state machine with integer states (1/0). Never use booleans (true/false).
+- Always use dictionaries and pointers for O(1) access when possible. Use arrays ONLY when absolutely necessary.
+- A class must never exceed 500 lines of code, not counting dead space or comments.
+- If a class exceeds 500 lines of code, split it into sub-classes.
+- Comment every code line, including variable declarations and functions, and explain what it does for future humans and agents.
+
+Add new class rules below as they are agreed.

@@ -1,0 +1,25 @@
+{
+  "name": "@local/godot-mcp-full",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Connect DeepSeek Harness to Godot MCP Full for independent Godot project testing and capture.",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

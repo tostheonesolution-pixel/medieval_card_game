@@ -1,0 +1,52 @@
+GENERAL RULES
+
+Game style:
+- Banished, SimCity, Cities: Skylines and Kingdoms Reborn.
+
+Map:
+- A player can select a map side from a minimum of 4,000 x 4,000 px to a maximum of 16,000 x 16,000 px.
+- Players can move freely in all directions. The map expands and is saved locally each time the player expands it.
+- Map expansion must not delete or reset existing buildings, resources, terrain or player progress.
+
+Player:
+- The player is the camera, looking down at the map.
+- The player/camera moves with the WASD keys.
+- The player/camera can also move with the mouse by holding the middle mouse button and dragging the map/camera.
+
+Item selection:
+- Items are selected with a left mouse click.
+
+Gameplay:
+- The game is built on cards.
+- Every item, unit, building, addon, upgrade and update is displayed on a card.
+
+2D:
+- The entire game is 2D only.
+- Never use 3D.
+
+Stash (bank):
+- Everything in the game is stored in a "bank" system.
+- Everything gathered or stored is always saved locally in real time.
+
+Save location:
+- Everything is saved in Documents/My Games.
+- The same save location structure must be used on Windows, macOS (Apple) and Linux.
+
+Map scaling:
+- Zoom in and out with the mouse scroll wheel.
+
+Testing:
+- Always use headless testing when fixing issues or adding new features.
+- Use screenshots ONLY when headless testing is not enough.
+
+Working with the user:
+- Ask ALWAYS before changing game rules or game files that the user did not explicitly request.
+
+Detailed rule files:
+- Class rules: agents/rules/class.txt
+- Function rules: agents/rules/functions.txt
+- File and folder rules: agents/rules/files.txt
+- Scene rules: agents/rules/scenes.txt
+- Game design details: agents/rules/game detail.txt
+
+These rule files are living documents. Add new rules to the most specific file.

@@ -1,0 +1,7 @@
+FUNCTION RULES
+
+Shared coding rules from class.txt apply to every function: GDScript only, object-oriented code, integer state-machine values (1/0) instead of booleans, dictionary/pointer lookups where possible, the 500-line class limit, and a comment on every code line.
+
+- No function-specific rules have been added yet.
+
+Add new function rules below as they are agreed.

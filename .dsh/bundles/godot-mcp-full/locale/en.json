@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Godot MCP Full control",
+    "description": "Connects DeepSeek Harness to Godot MCP Full 3.5.0 for independent Godot 4.8 project work: validate scripts and scenes headlessly, run projects, inspect runtime state, and capture in-game screenshots or fixed-rate movie frames when headless checks cannot answer the question. Tools load on demand; call the server's load_tools tool first. The server uses the installed Godot 4.8 executable and is restricted to this workspace. Screenshot and movie capture need a GPU renderer rather than headless mode. Stop long-running game sessions with stop_project."
+  }
+}

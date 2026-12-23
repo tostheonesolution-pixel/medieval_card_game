@@ -1,0 +1,8 @@
+FILE AND FOLDER RULES
+
+- All scenes must be in the scenes folder.
+- All game code is written ONLY in GDScript.
+- Everything is saved in Documents/My Games.
+- The same save location structure must be used on Windows, macOS (Apple) and Linux.
+
+Add new file or folder rules below as they are agreed.

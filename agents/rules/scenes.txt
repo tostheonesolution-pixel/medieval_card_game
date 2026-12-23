@@ -1,0 +1,7 @@
+SCENE RULES
+
+- The entire game is built in 2D only. Never use 3D nodes, scenes or features.
+- All items, units, buildings, addons, upgrades, all cards and everything else in the game is a scene.
+- All scenes must be in the scenes folder.
+
+Add new scene rules below as they are agreed.
