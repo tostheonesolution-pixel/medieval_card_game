@@ -104,6 +104,7 @@ func _reset_camera(camera: WorldCamera) -> void:  # Restore center position, sta
 	camera._target_zoom = TerrainProfile.CAMERA_START_ZOOM  # Reset zoom target to the starting value.
 	camera._velocity = Vector2.ZERO  # Clear accumulated pan momentum.
 	camera._drag_state = TerrainProfile.CAMERA_BUTTON_STATE_OFF  # Release any synthetic drag state.
+	camera._zoom_anchor_state = 0  # Disable any leftover cursor-anchored zoom between isolated tests.
 	camera._apply_zoom()  # Push reset zoom into Camera2D.
 
 
@@ -143,6 +144,7 @@ func _test_zoom(camera: WorldCamera) -> void:  # Exercise zoom in, zoom out and 
 	var wheel_up: InputEventMouseButton = InputEventMouseButton.new()  # Allocate a wheel-up event.
 	wheel_up.button_index = MOUSE_BUTTON_WHEEL_UP  # Select the upward wheel notch.
 	wheel_up.pressed = 1 == 1  # Mark the wheel event as an active press.
+	wheel_up.position = camera.get_viewport_rect().size * 0.5  # Use the viewport center for baseline center-zoom checks.
 	camera._unhandled_input(wheel_up)  # Let the camera handle the wheel notch.
 	_check(int(camera._target_zoom > initial_zoom), "wheel up requests a closer zoom")  # Verify target changed in the right direction.
 	for step: int in range(12):  # Advance enough frames for the smooth zoom to converge.
@@ -151,6 +153,7 @@ func _test_zoom(camera: WorldCamera) -> void:  # Exercise zoom in, zoom out and 
 	var wheel_down: InputEventMouseButton = InputEventMouseButton.new()  # Allocate a wheel-down event.
 	wheel_down.button_index = MOUSE_BUTTON_WHEEL_DOWN  # Select the downward wheel notch.
 	wheel_down.pressed = 1 == 1  # Mark the wheel event as an active press.
+	wheel_down.position = camera.get_viewport_rect().size * 0.5  # Keep zoom-out checks centered for deterministic expectations.
 	camera._unhandled_input(wheel_down)  # Let the camera handle the zoom-out notch.
 	camera._unhandled_input(wheel_down)  # Request a second zoom-out notch for a clear change of direction.
 	for step: int in range(20):  # Allow the smooth zoom to respond.

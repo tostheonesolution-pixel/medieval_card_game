@@ -85,6 +85,7 @@ func _run_all() -> void:  # Execute all zoom, bounds and ocean-seam checks.
 	_check(_rect_inside_world(initial_rect, extent) == 1, "initial camera view lies fully inside the navigable world")  # Verify startup cannot show outside background.
 	var expected_minimum: float = maxf(TerrainProfile.CAMERA_MIN_ZOOM, maxf(viewport_size.x, viewport_size.y) / extent)  # Minimum zoom that keeps the viewport fully covered.
 	_check(int(absf(float(initial_state["min_zoom"]) - expected_minimum) < 0.0001), "minimum zoom is derived from viewport coverage and authored floor")  # Verify dynamic zoom floor.
+	_test_cursor_anchored_zoom(camera)  # Verify wheel zoom-in keeps the world point under the mouse cursor stationary.
 	_test_smooth_zoom_out(camera, extent, expected_minimum)  # Push maximum zoom-out and inspect every eased frame.
 	_test_bounds_at_minimum_zoom(camera, extent)  # Verify every extreme pan remains covered by the actual world.
 	_test_smooth_zoom_in(camera, expected_minimum)  # Verify zooming back in also eases smoothly and stays valid.
@@ -108,6 +109,37 @@ func _rect_inside_world(rect: Rect2, extent: float) -> int:  # Check rectangle c
 	return inside  # Return integer one for a fully contained view.
 
 
+# Verifies wheel zoom-in keeps the world point beneath an off-center mouse cursor fixed on screen.
+func _test_cursor_anchored_zoom(camera: WorldCamera) -> void:  # Exercise cursor-centred magnification and camera movement toward the cursor.
+	camera.position = TerrainProfile.CAMERA_START_POSITION  # Restore the curated starting viewpoint.
+	camera._current_zoom = TerrainProfile.CAMERA_START_ZOOM  # Start from the configured active zoom.
+	camera._target_zoom = TerrainProfile.CAMERA_START_ZOOM  # Start from the configured target zoom.
+	camera._zoom_anchor_state = 0  # Clear any previous anchor before the isolated cursor-zoom test.
+	camera._apply_zoom()  # Push the starting zoom into Camera2D.
+	camera._clamp_to_world()  # Ensure the baseline view is legal.
+	var viewport_size: Vector2 = camera.get_viewport_rect().size  # Viewport dimensions in canvas coordinates.
+	var screen_center: Vector2 = viewport_size * 0.5  # Screen position corresponding to the camera center.
+	var cursor: Vector2 = viewport_size * Vector2(0.72, 0.30)  # Deliberately off-center upper-right mouse position.
+	var start_zoom: float = float(camera.get_view_state()["zoom"])  # Baseline active zoom before wheel input.
+	var start_position: Vector2 = camera.position  # Baseline camera center before zooming.
+	var start_world_under_cursor: Vector2 = start_position + (cursor - screen_center) / start_zoom  # World point visible beneath the cursor before zooming.
+	for notch: int in range(3):  # Simulate three upward wheel notches at the same cursor position.
+		var wheel_up: InputEventMouseButton = InputEventMouseButton.new()  # Allocate a synthetic wheel-in event.
+		wheel_up.button_index = MOUSE_BUTTON_WHEEL_UP  # Select upward wheel scrolling.
+		wheel_up.pressed = 1 == 1  # Mark the wheel event active.
+		wheel_up.position = cursor  # Place the mouse cursor at the chosen off-center screen position.
+		camera._unhandled_input(wheel_up)  # Feed the event through the real camera input handler.
+	for frame: int in range(140):  # Allow the smooth zoom animation to converge completely.
+		camera._process(TEST_DELTA)  # Step the camera with the real process callback.
+	var final_state: Dictionary = camera.get_view_state()  # Read the settled zoom and position.
+	var final_zoom: float = float(final_state["zoom"])  # Active zoom after the three wheel notches.
+	var final_position: Vector2 = Vector2(final_state["position"])  # Camera center after anchored zooming.
+	var final_world_under_cursor: Vector2 = final_position + (cursor - screen_center) / final_zoom  # World point visible beneath the cursor after zooming.
+	_check(int(final_zoom > start_zoom + 0.2), "wheel zoom-in around the mouse visibly magnifies the view")  # Verify zoom-in actually occurred.
+	_check(int(final_world_under_cursor.distance_to(start_world_under_cursor) < 0.05), "world point beneath the mouse stays fixed throughout smooth zoom-in")  # Core cursor-anchor requirement.
+	_check(int(final_position.distance_to(start_position) > 1.0), "cursor zoom moves the camera center toward the mouse anchor instead of remaining fixed")  # Verify position shifts toward the cursor world point.
+
+
 # Simulates wheel zoom-out to the floor and checks smooth monotonic easing plus full viewport coverage.
 func _test_smooth_zoom_out(camera: WorldCamera, extent: float, expected_minimum: float) -> void:  # Verify zoom-out cannot expose empty background.
 	var previous_zoom: float = float(camera.get_view_state()["zoom"])  # Record startup zoom before scrolling.
@@ -115,6 +147,7 @@ func _test_smooth_zoom_out(camera: WorldCamera, extent: float, expected_minimum:
 		var wheel_down: InputEventMouseButton = InputEventMouseButton.new()  # Allocate a synthetic wheel event.
 		wheel_down.button_index = MOUSE_BUTTON_WHEEL_DOWN  # Select downward scrolling, which zooms out.
 		wheel_down.pressed = 1 == 1  # Mark the wheel event active.
+		wheel_down.position = camera.get_viewport_rect().size * 0.5  # Keep zoom-out coverage checks centered on the cursor.
 		camera._unhandled_input(wheel_down)  # Feed the wheel event through the real camera input path.
 	var requested_state: Dictionary = camera.get_view_state()  # Read the clamped target zoom.
 	_check(int(absf(float(requested_state["target_zoom"]) - expected_minimum) < 0.0001), "repeated wheel-out stops exactly at the viewport-safe minimum zoom")  # Verify target clamps before reaching an outside-visible zoom.
@@ -170,6 +203,7 @@ func _test_smooth_zoom_in(camera: WorldCamera, minimum_zoom: float) -> void:  # 
 		var wheel_up: InputEventMouseButton = InputEventMouseButton.new()  # Allocate a synthetic wheel event.
 		wheel_up.button_index = MOUSE_BUTTON_WHEEL_UP  # Select upward scrolling, which zooms in.
 		wheel_up.pressed = 1 == 1  # Mark the wheel event active.
+		wheel_up.position = camera.get_viewport_rect().size * 0.5  # Keep zoom-in coverage checks centered on the cursor.
 		camera._unhandled_input(wheel_up)  # Feed the wheel event through the real camera input path.
 	var target_zoom: float = float(camera.get_view_state()["target_zoom"])  # Read the requested zoom after scrolling in.
 	_check(int(target_zoom > minimum_zoom + 0.01), "wheel-up requests a closer zoom above the minimum")  # Verify zoom-in target changed.

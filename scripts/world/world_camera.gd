@@ -7,6 +7,9 @@ var _min_zoom: float = TerrainProfile.CAMERA_MIN_ZOOM  # Effective zoom-out limi
 var _max_zoom: float = TerrainProfile.CAMERA_MAX_ZOOM  # Closest allowed zoom-in level.
 var _target_zoom: float = TerrainProfile.CAMERA_START_ZOOM  # Zoom level the smooth controller is moving toward.
 var _current_zoom: float = TerrainProfile.CAMERA_START_ZOOM  # Zoom level currently applied to the camera.
+var _zoom_anchor_state: int = 0  # Integer one while zooming around the stored mouse anchor, zero for center zoom.
+var _zoom_anchor_screen: Vector2 = Vector2.ZERO  # Viewport-space mouse position that must stay over the same world point.
+var _zoom_anchor_world: Vector2 = Vector2.ZERO  # World-space point captured under the mouse when the wheel zoom began.
 var _move_state: Dictionary = {  # Integer one or zero state for each WASD direction, in O(1) storage.
 	"west": 0,  # A key held state.
 	"east": 0,  # D key held state.
@@ -106,8 +109,12 @@ func _update_zoom(delta: float) -> void:  # Apply smooth mouse-wheel scaling.
 		_current_zoom = lerpf(_current_zoom, _target_zoom, response)  # Move smoothly toward the wheel target.
 		if absf(_target_zoom - _current_zoom) < 0.0005:  # Snap when the remaining change is imperceptible.
 			_current_zoom = _target_zoom  # Finish exactly on the requested zoom.
+		if _zoom_anchor_state == 1:  # Keep the world point under the mouse cursor fixed while magnification eases.
+			position = _zoom_anchor_world - (_zoom_anchor_screen - get_viewport_rect().size * 0.5) / _current_zoom  # Solve camera center so the anchor projects to the same screen position.
 		_apply_zoom()  # Push the current zoom into the 2D camera.
 		_clamp_to_world()  # Keep viewport edges inside the world after scaling.
+		if _current_zoom == _target_zoom:  # Release the anchor once smooth zooming has fully settled.
+			_zoom_anchor_state = 0  # Return to the idle integer anchor state.
 
 
 # Writes the scalar zoom to Camera2D's two-dimensional zoom vector.
@@ -138,10 +145,10 @@ func _unhandled_input(event: InputEvent) -> void:  # Receive mouse input not con
 				_velocity = Vector2.ZERO  # Cancel keyboard momentum while dragging.
 			get_viewport().set_input_as_handled()  # Consume the middle-button event.
 		elif button_event.pressed and button_event.button_index == MOUSE_BUTTON_WHEEL_UP:  # Each upward wheel notch zooms in.
-			_request_zoom_step(TerrainProfile.CAMERA_ZOOM_STEP)  # Multiply the target zoom by the zoom-in step.
+			_request_zoom_step(TerrainProfile.CAMERA_ZOOM_STEP, button_event.position)  # Zoom in around the mouse cursor at the wheel event position.
 			get_viewport().set_input_as_handled()  # Consume the zoom-in wheel event.
 		elif button_event.pressed and button_event.button_index == MOUSE_BUTTON_WHEEL_DOWN:  # Each downward wheel notch zooms out.
-			_request_zoom_step(1.0 / TerrainProfile.CAMERA_ZOOM_STEP)  # Multiply the target zoom by the reciprocal zoom-in step.
+			_request_zoom_step(1.0 / TerrainProfile.CAMERA_ZOOM_STEP, button_event.position)  # Zoom out around the mouse cursor at the wheel event position.
 			get_viewport().set_input_as_handled()  # Consume the zoom-out wheel event.
 	elif event is InputEventMouseMotion and _drag_state == TerrainProfile.CAMERA_BUTTON_STATE_HELD:  # Dragging only responds while the middle button state is held.
 		var motion_event: InputEventMouseMotion = event as InputEventMouseMotion  # Typed view of the pointer motion event.
@@ -150,9 +157,14 @@ func _unhandled_input(event: InputEvent) -> void:  # Receive mouse input not con
 
 
 # Multiplies the target zoom by a step factor and clamps it to the effective viewport-safe limits.
-func _request_zoom_step(multiplier: float) -> void:  # Change the requested zoom without abrupt jumps.
+func _request_zoom_step(multiplier: float, anchor_screen: Vector2 = Vector2(-1.0, -1.0)) -> void:  # Change requested zoom, optionally anchoring it to the mouse position.
 	_refresh_zoom_limits()  # Ensure the minimum zoom reflects the latest viewport coverage before clamping.
+	var previous_target_zoom: float = _target_zoom  # Remember the old target so an already-clamped wheel notch does not retarget the anchor.
 	_target_zoom = clampf(_target_zoom * multiplier, _min_zoom, _max_zoom)  # Clamp the new target to legal magnification.
+	if anchor_screen.x >= 0.0 and absf(_target_zoom - previous_target_zoom) > 0.000001:  # Establish a fresh anchor only when a real mouse-anchored zoom change occurs.
+		_zoom_anchor_screen = anchor_screen  # Store the cursor position in viewport coordinates.
+		_zoom_anchor_world = position + (anchor_screen - get_viewport_rect().size * 0.5) / _current_zoom  # Record the world point currently under the cursor before zoom changes.
+		_zoom_anchor_state = 1  # Enable anchor-preserving camera positioning for the zoom animation.
 
 
 # Clears a held drag state when the operating system reports that the middle button is no longer down.
