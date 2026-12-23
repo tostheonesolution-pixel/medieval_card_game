@@ -126,7 +126,7 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit testing.
 	if size.x <= 0.0 or size.y <= 0.0:  # Guard during initial layout.
 		return {"scale": 0.3, "toggle": Rect2(), "panel": Rect2(), "content": Rect2(), "tabs": [], "cards": []}  # Empty safe layout.
-	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Uniform UI scale matching current viewport.
+	var s: float = clampf(minf(size.x / 1200.0, size.y / 760.0), 0.30, 4.0)  # Enlarge interface within the compact card content window while remaining responsive.
 	var margin: float = 24.0 * s  # Outer safe spacing.
 	var toggle: Rect2 = Rect2(margin, margin, 238.0 * s, 54.0 * s)  # Always-visible Buildings toggle button.
 	var panel_width: float = minf(size.x - margin * 2.0, 1010.0 * s)  # Card panel width capped by viewport.

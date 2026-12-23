@@ -94,7 +94,7 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 	var cancel_event: InputEventMouseButton = InputEventMouseButton.new()  # Synthetic right-click event.
 	cancel_event.button_index = MOUSE_BUTTON_RIGHT  # Right mouse cancels placement.
 	cancel_event.pressed = 1 == 1  # Active press.
-	_manager._unhandled_input(cancel_event)  # Exercise real placement input handler.
+	_manager.handle_placement_input(cancel_event)  # Exercise real placement input handler through its viewport bridge.
 	_check(int(_manager.placement_active == 0 and _manager.selected_definition == null), "right-click cancels placement without spending resources")  # Cancel behavior.
 	_check(int(FileAccess.file_exists(save_path)), "construction save file is written after placement")  # Persistence file exists.
 	var saved_resources: Dictionary = _manager.bank.resources.duplicate()  # Snapshot economy for reload comparison.

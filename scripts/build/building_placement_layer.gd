@@ -10,6 +10,12 @@ func configure(manager: ConstructionManager) -> void:  # Attach the state owner 
 	queue_redraw()  # Request the initial building rendering.
 
 
+# Bridges viewport-local map input to the manager even when it is an autoload outside this SubViewport.
+func _unhandled_input(event: InputEvent) -> void:  # World layer lives inside the same viewport as the camera and HUD.
+	if _manager != null:  # Guard against input before configuration.
+		_manager.handle_placement_input(event)  # Let the manager confirm, cancel or rotate the active placement.
+
+
 # Paints placed buildings plus grid and preview overlays while placement is active.
 func _draw() -> void:  # Render every persistent building and the live placement ghost.
 	if _manager == null:  # Nothing can be drawn before configuration.

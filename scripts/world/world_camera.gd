@@ -19,6 +19,7 @@ var _move_state: Dictionary = {  # Integer one or zero state for each WASD direc
 var _velocity: Vector2 = Vector2.ZERO  # Smoothed pan velocity in world units per second.
 var _drag_state: int = TerrainProfile.CAMERA_BUTTON_STATE_OFF  # Middle mouse drag state, zero for idle and one for held.
 var _active_state: int = 0  # Integer one once the camera has been configured and activated.
+var _viewport_scale: float = 1.0  # Width ratio from the original 4K canvas to the viewport hosting the camera.
 
 
 # Stores immutable navigation settings before the camera enters the scene tree.
@@ -39,6 +40,11 @@ func _ready() -> void:  # Godot lifecycle callback after the camera enters the t
 	limit_right = int(_world_extent)  # Keep the right screen edge at or before the east world boundary.
 	limit_bottom = int(_world_extent)  # Keep the bottom screen edge at or before the south world boundary.
 	position = TerrainProfile.CAMERA_START_POSITION  # Begin at the curated scenic viewpoint in expanded world coordinates.
+	_viewport_scale = clampf(get_viewport_rect().size.x / 3840.0, 0.05, 4.0)  # Adapt framing and zoom range to the available card content width.
+	if absf(_viewport_scale - 1.0) > 0.0001:  # Keep original behavior on the full-width 4K canvas.
+		_max_zoom *= _viewport_scale  # Preserve relative zoom-in depth inside a smaller content viewport.
+		_target_zoom = clampf(_target_zoom * _viewport_scale, _preferred_min_zoom, _max_zoom)  # Preserve the opening world framing.
+		_current_zoom = _target_zoom  # Apply adapted opening zoom without animation.
 	_refresh_zoom_limits()  # Raise the zoom-out floor if the viewport would otherwise reveal space outside the world.
 	_apply_zoom()  # Copy the current zoom into Camera2D.zoom.
 	_clamp_to_world()  # Ensure the viewport fits cleanly inside the world limits.
@@ -91,7 +97,7 @@ func _update_pan(delta: float) -> void:  # Integrate smoothed WASD movement into
 	var direction: Vector2 = Vector2(float(horizontal_state), float(vertical_state))  # Build a directional vector from integer states.
 	if direction.length_squared() > 0.0:  # Normalize only when at least one movement key is held.
 		direction = direction.normalized()  # Prevent faster diagonal movement.
-	var world_speed: float = TerrainProfile.CAMERA_PAN_SPEED / _current_zoom  # Keep perceived pan speed stable across zoom levels.
+	var world_speed: float = TerrainProfile.CAMERA_PAN_SPEED * _viewport_scale / _current_zoom  # Keep perceived pan speed stable across card sizes and zoom levels.
 	var target_velocity: Vector2 = direction * world_speed  # Desired world-space velocity for this frame.
 	var response: float = clampf(1.0 - exp(-TerrainProfile.CAMERA_ACCELERATION * delta), 0.0, 1.0)  # Frame-rate independent velocity easing.
 	_velocity = _velocity.lerp(target_velocity, response)  # Smoothly accelerate or brake the camera.

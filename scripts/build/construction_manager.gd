@@ -43,9 +43,11 @@ func _attach_when_scene_ready() -> void:  # Attach safely after WorldRoot report
 	while is_inside_tree():  # Remain harmless during script-based logic tests with no current scene.
 		await get_tree().process_frame  # Let the main scene enter and finish its synchronous generation.
 		var scene: Node = get_tree().current_scene  # Read the actual running scene root.
-		if scene is WorldRoot and (scene as WorldRoot).get_world_state() == WorldRoot.WORLD_STATE_READY:  # Wait for existing map, never regenerate it.
-			attach_to_world(scene as WorldRoot)  # Install cards, placement and persistence onto the ready world.
-			return  # Automatic attachment is complete.
+		if scene != null:  # Guard against a null or not-yet-created main scene.
+			var world_scene: WorldRoot = scene as WorldRoot if scene is WorldRoot else scene.find_child("WorldRoot", 1, 0) as WorldRoot  # Locate direct or card-nested existing world.
+			if world_scene != null and world_scene.get_world_state() == WorldRoot.WORLD_STATE_READY:  # Wait for existing map, never regenerate it.
+				attach_to_world(world_scene)  # Install cards, placement and persistence onto the ready world.
+				return  # Automatic attachment is complete.
 
 
 # Attaches the construction system to an already generated world and restores saved state.
@@ -109,8 +111,8 @@ func _process(_delta: float) -> void:  # Update preview target every rendered fr
 	update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
 
 
-# Handles placement confirmation, cancellation and rotation without disturbing camera wheel/middle drag.
-func _unhandled_input(event: InputEvent) -> void:  # Receive map input not consumed by the HUD.
+# Handles placement confirmation, cancellation and rotation from the world-space input bridge inside the game viewport.
+func handle_placement_input(event: InputEvent) -> void:  # Receive map input forwarded by BuildingPlacementLayer.
 	if _attached == 0 or placement_active == 0:  # Ignore world build actions outside placement mode.
 		return  # Leave ordinary map navigation unchanged.
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_R:  # R rotates clockwise before placement.
