@@ -48,6 +48,8 @@ var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space m
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
 var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface above terrain.
+var _cursor_layer: CanvasLayer = null  # Highest UI-only canvas hosting the custom pointer.
+var _cursor: GameCursor = null  # Custom arrow rendered above every game object without consuming input.
 
 
 # Schedules automatic attachment when launched as the real game autoload.
@@ -62,9 +64,15 @@ func _notification(what: int) -> void:  # Runtime-only power and persistence saf
 		return  # Nothing to adjust yet.
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:  # Game window moved to background.
 		performance.window_focused = 0  # Lower animation and simulation cadence without losing elapsed time.
+		if _cursor != null and is_instance_valid(_cursor):  # Pointer belongs to active game play only.
+			_cursor.set_pointer_active(0)  # Restore normal system cursor when player leaves the game window.
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:  # Player returned to game.
 		performance.window_focused = 1  # Allow governor to restore full quality when load is healthy.
+		if _cursor != null and is_instance_valid(_cursor):  # Re-entering active play.
+			_cursor.set_pointer_active(1)  # Hide system arrow again and show custom UI arrow.
 	elif what == NOTIFICATION_WM_CLOSE_REQUEST and _attached == 1 and save_store != null:  # Normal window close.
+		if _cursor != null and is_instance_valid(_cursor):  # Closing leaves the game.
+			_cursor.set_pointer_active(0)  # Restore normal system pointer during shutdown.
 		save_state()  # Preserve latest NPC needs and partial construction progress.
 
 
@@ -123,12 +131,19 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 
 # Removes previously attached UI and layer nodes safely before rebuilding.
 func _clear_runtime_nodes() -> void:  # Clear old visual state without touching existing map nodes.
+	if _cursor != null and is_instance_valid(_cursor):  # Old topmost pointer must release the system cursor before another replaces it.
+		_cursor.set_pointer_active(0)  # Restore normal cursor before deferring node removal.
+		_cursor.queue_free()  # Remove old custom pointer safely.
+	if _cursor_layer != null and is_instance_valid(_cursor_layer):  # Remove its dedicated topmost canvas.
+		_cursor_layer.queue_free()  # Defer safe UI cleanup.
 	if _hud_canvas != null and is_instance_valid(_hud_canvas):  # Remove the previous HUD canvas when present.
 		_hud_canvas.queue_free()  # Defer safe UI cleanup.
 	if _layer != null and is_instance_valid(_layer):  # Remove the previous world layer when present.
 		_layer.queue_free()  # Defer safe layer cleanup.
 	_hud = null  # Clear stale HUD reference immediately.
 	_hud_canvas = null  # Clear stale canvas reference immediately.
+	_cursor = null  # Clear stale custom cursor reference immediately.
+	_cursor_layer = null  # Clear stale cursor canvas reference immediately.
 	_layer = null  # Clear stale layer reference immediately.
 	_attached = 0  # Mark detached until installation completes.
 
@@ -148,6 +163,15 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 	_hud.configure(self)  # Connect UI to catalog, bank and placement state.
 	_hud_canvas.add_child(_hud)  # Add HUD so it fills the current viewport without enclosing the map.
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Make the HUD responsive to viewport changes.
+	_cursor_layer = CanvasLayer.new()  # Dedicated UI canvas above the map and card menus.
+	_cursor_layer.name = "GameCursorLayer"  # Stable tree name for the custom pointer layer.
+	_cursor_layer.layer = 100  # Strictly above HUD canvas layer twenty and all world objects.
+	world.add_child(_cursor_layer)  # Attach screen-space pointer canvas without changing terrain.
+	_cursor = GameCursor.new()  # Allocate procedural arrow pointer.
+	_cursor.name = "GameCursor"  # Stable tree name for diagnostics and tests.
+	_cursor_layer.add_child(_cursor)  # Add arrow to highest UI canvas; mouse_filter stays transparent.
+	if performance != null and performance.window_focused == 0:  # Game may attach while unfocused.
+		_cursor.set_pointer_active(0)  # Keep normal OS cursor visible until player returns.
 
 
 # Advances real-time construction sites and the snapped transparent placement preview.
