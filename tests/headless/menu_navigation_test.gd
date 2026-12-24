@@ -126,7 +126,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for tab: Variant in tabs:  # Validate four categories.
 		tab_labels.append(str(BuildingHud.BUILD_CATEGORIES[tab_labels.size()]["label"]))  # Expected authored labels in order.
 		_check(_inside(tab as Rect2, panel) == 1, "category tab remains inside normal Build Menu panel")  # Layout.
-	_check(int(tabs.size() == 3 and tab_labels == ["Buildings", "People", "Food"]), "Build Menu contains Buildings, People, and Food categories but no Units category")  # Exact categories.
+	_check(int(tabs.size() == 2 and tab_labels == ["Buildings", "People"]), "Build Menu contains only Buildings and People categories with no Food or Units tabs")  # Exact categories.
 	var buildings: Array = build_layout["cards"] as Array  # Visible building cards.
 	_check(int(buildings.size() > 0 and buildings[0].has("definition")), "Buildings category contains individual building cards")  # Building card type.
 	for card: Variant in buildings:  # Validate building card fields and bounds.
@@ -160,23 +160,17 @@ func _run_all() -> void:  # Full regression using real generated map.
 	_click((people_cards[0] as Dictionary)["rect"].get_center())  # Click real person card.
 	_check(int(_hud.selected_person_id == first_hud_person.uid and _hud.menu_open == 1), "clicking a person opens their detailed information panel while keeping the roster visible")  # Person click.
 	_check(int(_manager.get_hovered_card(TerrainProfile.ISLAND_ORIGIN + Vector2(-100.0, -100.0)).is_empty()), "hover lookup outside placed map cards returns no preview")  # No spurious tooltip on empty map space.
-	_hud._input(_key(KEY_F))  # Open Food category directly.
-	_check(int(_hud.menu_open == 1 and _hud.build_category == "food" and _entry_ids() == ["grain", "bread", "cheese"]), "Food category displays individual food cards")  # Food cards.
-	for card: Variant in _hud._layout()["cards"] as Array:  # Food card contract.
-		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Food data.
-		_check(int(info.menu_id == "food" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "food card has its own icon, name, details, cost and Place action: " + info.id)  # Food card.
-	_check(int(_select_and_place_first_card() == 1), "selecting a food card enters placement and confirms as an individual map card")  # Place Grain.
-	_check(int(_manager.deployed.size() == 1 and _manager.occupancy.size() == 4 and _manager.placed.size() == 0), "food card persists on the independent map while real people remain roster residents")  # Deployed cards.
-	var categories_present: Dictionary = {}  # Check each placed category.
-	for item: Variant in _manager.deployed.values():  # Inspect placed entity records.
-		categories_present[(item as PlacedEntity).category] = 1  # Mark category.
-	_check(int(categories_present.has("food") and not categories_present.has("units")), "player-deployed map cards contain food but no purchasable unit cards")  # Types.
+	_hud._input(_key(KEY_F))  # Removed Food shortcut must do nothing.
+	_check(int(_hud.menu_open == 1 and _hud.build_category == "people" and _entry_ids().is_empty()), "Food is absent from the Build Menu and F no longer opens or switches to a Food category")  # Food removed.
+	_check(int(_manager.menu_catalog.get_by_id("grain").placeable == 0 and _manager.menu_catalog.get_by_id("grain").cost.is_empty() and _manager.select_entry("grain") == 0 and _manager.placement_active == 0), "food templates cannot be selected or bought through a hidden catalog path")  # No hidden food purchase.
+	_check(int(_manager.deployed.size() == 0 and _manager.occupancy.size() == 0 and _manager.placed.size() == 0), "no food card can be placed from the menu onto the map")  # No food deployment.
+	_manager.save_state()  # Persist residents and schedule even though no menu card was deployed.
 	var saved_resources: Dictionary = _manager.bank.resources.duplicate()  # Snapshot bank.
 	_manager.reload_from_disk()  # Reload from saved JSON.
-	_check(int(_manager.deployed.size() == 1 and _manager.occupancy.size() == 4 and _manager.population.people.size() == _manager.population.order.size() and _manager.population.people.size() > 0), "saved food card reloads alongside persistent residents")  # Persistence.
+	_check(int(_manager.deployed.size() == 0 and _manager.population.people.size() == _manager.population.order.size() and _manager.population.people.size() > 0), "removal of Food menu placement persists alongside resident cards")  # Persistence.
 	_check(int(int(_manager.bank.resources["gold"]) == int(saved_resources["gold"]) and int(_manager.bank.resources["food"]) == int(saved_resources["food"]) and int(_manager.bank.resources["wood"]) == int(saved_resources["wood"])), "deployment costs persist accurately across reload")  # Economy.
 	var saved_json: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(save_path)) as Dictionary  # Inspect saved document.
-	_check(int((saved_json.get("placed_entries", []) as Array).size() == 1 and not (saved_json.get("population", {}) as Dictionary).is_empty() and (saved_json.get("unit_arrivals", {}) as Dictionary).has("time_until_next_unit")), "save file stores food placement, population, and the independent random unit schedule")  # Save format.
+	_check(int((saved_json.get("placed_entries", []) as Array).size() == 0 and not (saved_json.get("population", {}) as Dictionary).is_empty() and (saved_json.get("unit_arrivals", {}) as Dictionary).has("time_until_next_unit")), "save file stores population and independent random unit schedule without menu-placed food")  # Save format.
 	_hud._input(_key(KEY_E))  # Open separate Resources menu.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "resources" and _entry_ids() == ["gold", "wood", "stone", "food_stock"]), "Resources remains a separate menu with individual resource cards")  # Resources menu.
 	_hud._input(_key(KEY_ESCAPE))  # Close.
@@ -187,7 +181,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for target_size: Vector2 in [Vector2(3840.0, 2160.0), Vector2(2560.0, 1440.0), Vector2(1920.0, 1080.0), Vector2(1152.0, 648.0), Vector2(2560.0, 1080.0), Vector2(800.0, 800.0), Vector2(100.0, 100.0)]:  # Responsive checks.
 		_hud.size = target_size  # Simulate screen size.
 		var screen_space: Rect2 = Rect2(Vector2.ZERO, target_size)  # Available screen.
-		for category_item: Dictionary in BuildingHud.BUILD_CATEGORIES:  # Check all four categories.
+		for category_item: Dictionary in BuildingHud.BUILD_CATEGORIES:  # Check remaining categories.
 			_hud.active_menu = "buildmenu"  # Build Menu open.
 			_hud.menu_open = 1  # Visible.
 			_hud.build_category = str(category_item["id"])  # Selected category.

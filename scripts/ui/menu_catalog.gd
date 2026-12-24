@@ -1,4 +1,4 @@
-extends RefCounted  # Data-driven definitions for food, people and resource menu cards, separate from the HUD.
+extends RefCounted  # Data-driven internal templates for rendered food, units and resource cards, separate from the HUD.
 class_name MenuCatalog  # Global class name for non-building navigation card data.
 
 var _by_menu: Dictionary = {}  # O(1) lookup from menu id to ordered MenuEntry array.
@@ -7,9 +7,9 @@ var _by_id: Dictionary = {}  # O(1) lookup from stable entry id to MenuEntry.
 
 # Builds the initial test entries for every non-building menu.
 func _init() -> void:  # Populate small expansion-ready libraries.
-	_add("grain", "food", "Golden Grain", "Harvested wheat sheaves ready to be stationed as an emergency grain store.", "grain", Color("d8b458"), "Place", "", "", "Provisions", "Golden Grain can be placed as a ration store card on the map.", 1, {"gold": 10})  # Placeable food card.
-	_add("bread", "food", "Fresh Bread", "Warm loaves from the communal ovens, ready to feed workers near the building site.", "bread", Color("cf995e"), "Place", "", "", "Provisions", "Fresh Bread can be placed as a field kitchen ration card.", 1, {"gold": 18})  # Placeable food card.
-	_add("cheese", "food", "Farmhouse Cheese", "Aged wheels of cheese packed for storage, sturdy fare for a growing settlement.", "cheese", Color("e1c65a"), "Place", "", "", "Provisions", "Farmhouse Cheese can be placed as a provision store card.", 1, {"gold": 24})  # Placeable food card.
+	_add("grain", "food", "Golden Grain", "Harvested wheat sheaves kept as an emergency grain store.", "grain", Color("d8b458"), "Stored", "", "", "Provisions", "Golden Grain is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {})  # Legacy food world card, never menu-selectable.
+	_add("bread", "food", "Fresh Bread", "Warm loaves from the communal ovens, kept stocked for the settlement's workers.", "bread", Color("cf995e"), "Stored", "", "", "Provisions", "Fresh Bread is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {})  # Legacy food world card, never menu-selectable.
+	_add("cheese", "food", "Farmhouse Cheese", "Aged wheels of cheese packed for storage, sturdy fare for a growing settlement.", "cheese", Color("e1c65a"), "Stored", "", "", "Provisions", "Farmhouse Cheese is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {})  # Legacy food world card, never menu-selectable.
 	_add("spearman", "units", "Militia Spearman", "A wandering foot soldier carrying a spear and round shield who settles in the realm.", "spearman", Color("a38b68"), "Stationed", "", "", "Wandering unit", "Militia Spearman is a wandering unit who may appear at random on the independent map.", 0, {})  # Random world unit template, never sold.
 	_add("archer", "units", "Longbow Archer", "A wandering archer carrying a yew bow and a quiver of goose-fletched arrows across the kingdom.", "archer", Color("88a36f"), "Stationed", "", "", "Wandering unit", "Longbow Archer is a wandering unit who may appear at random on the independent map.", 0, {})  # Random world unit template, never sold.
 	_add("knight", "units", "Mounted Knight", "A wandering armoured rider on a barded warhorse travelling through the realm.", "knight", Color("8f9fbd"), "Stationed", "", "", "Wandering unit", "Mounted Knight is a wandering unit who may appear at random on the independent map.", 0, {})  # Random world unit template, never sold.

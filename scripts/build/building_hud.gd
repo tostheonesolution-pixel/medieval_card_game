@@ -1,7 +1,7 @@
 extends Control  # Custom-drawn responsive building cards, category browser, resource bar and placement hints.
 class_name BuildingHud  # Global class name for the construction interface.
 
-const BUILD_CATEGORIES: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "food", "label": "Food", "shortcut": KEY_F}]  # Build Menu categories; random units are not sold or listed here.
+const BUILD_CATEGORIES: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}]  # Build Menu categories; food and units are not listed or sold here.
 const MENUS: Array[Dictionary] = [{"id": "buildmenu", "label": "Build Menu", "shortcut": KEY_B}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}]  # Top-level navigation is only the Build Menu and Resources.
 const CARD_HEIGHT: float = 236.0  # Base card height in interface scale units.
 var FONT: Font = ThemeDB.fallback_font  # Default Godot font used for all custom-drawn text.
@@ -17,7 +17,7 @@ const RESOURCE_COLORS: Dictionary = {"gold": Color("e2b64f"), "wood": Color("bd8
 
 var menu_open: int = 0  # Integer one while one of the separate navigation menus is open.
 var active_menu: String = "buildmenu"  # Top-level menu id: buildmenu or resources.
-var build_category: String = "buildings"  # Active Build Menu category: buildings, people, or food.
+var build_category: String = "buildings"  # Active Build Menu category: buildings or people.
 var selected_entry_id: String = ""  # Last inspected food, person or resource card.
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
@@ -249,7 +249,7 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var tab_height: float = 48.0 * s  # Single-row category button height.
 	var tabs: Array[Rect2] = []  # Category hit rectangles inside the ordinary Build Menu panel.
 	if active_menu == "buildmenu" and panel.size.y >= header_height + tabs_height + CARD_HEIGHT * s + footer_height:  # Only when enough height remains for cards.
-		for tab_index: int in range(BUILD_CATEGORIES.size()):  # Buildings, People and Food only.
+		for tab_index: int in range(BUILD_CATEGORIES.size()):  # Buildings and People only.
 			tabs.append(Rect2(panel_x + inner + float(tab_index) * (tab_width + tab_gap), panel_y + header_height, tab_width, tab_height))  # Store tab rectangle.
 	var content: Rect2 = Rect2(panel_x + inner, panel_y + header_height + tabs_height + 6.0 * s, panel_width - inner * 2.0, maxf(1.0, panel.size.y - header_height - tabs_height - footer_height - 10.0 * s))  # Scrollable card area inside the menu.
 	var columns: int = 2 if content.size.x >= 260.0 * s else 1  # Two card columns when width permits.
@@ -904,7 +904,7 @@ func _menu_hint() -> String:  # Helpful navigation instruction without affecting
 		return "Select an available building card to place it on the map."  # Explain building placement.
 	if build_category == "people":  # Population roster guidance.
 		return "New people arrive over time. Click a person card to inspect and assign work or housing."  # Explain person cards.
-	return "Select an available food card to place it on the map as a map card."  # Explain food placement.
+	return "Choose Buildings or People to browse available cards."  # Fallback for any unknown category.
 
 
 # Reads a live stock quantity for an entry or returns minus one when status-only.
