@@ -3,6 +3,9 @@ class_name BuildingHud  # Global class name for the construction interface.
 
 const CATEGORIES: Array[String] = BuildingCatalog.CATEGORIES  # Ordered category names shared with the catalog.
 const MENUS: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "food", "label": "Food", "shortcut": KEY_F}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}]  # Separate navigation menus and their shortcuts.
+const BUILDING_FRAME_PATH: String = "res://assets/cards/building_cards_frame.png"  # Supplied parchment card that holds only the Buildings menu cards.
+const BUILDING_FRAME_SIZE: Vector2 = Vector2(669.0, 1007.0)  # Native dimensions of the supplied Buildings card artwork.
+const BUILDING_CONTENT_RECT: Rect2 = Rect2(48.0, 132.0, 578.0, 362.0)  # Safe rectangle fully inside the dark area of that artwork.
 const CARD_HEIGHT: float = 236.0  # Base card height in interface scale units.
 var FONT: Font = ThemeDB.fallback_font  # Default Godot font used for all custom-drawn text.
 const CREAM: Color = Color("f2e4c8")  # Warm parchment primary text.
@@ -22,11 +25,15 @@ var selected_entry_id: String = ""  # Last inspected food, person or resource ca
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
+var _building_frame_texture: Texture2D = null  # Supplied parchment artwork used exclusively as the Buildings menu surface.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
 func configure(manager: ConstructionManager) -> void:  # Connect UI to catalog, bank and placement state.
 	_manager = manager  # Keep the construction controller reference.
+	_building_frame_texture = load(BUILDING_FRAME_PATH) as Texture2D  # Load the supplied dark-window parchment for building cards only.
+	if _building_frame_texture == null:  # Surface a missing asset clearly.
+		push_error("Missing building card frame: %s" % BUILDING_FRAME_PATH)  # Keep diagnostics explicit.
 	mouse_filter = Control.MOUSE_FILTER_IGNORE  # Let map input reach placement when HUD is not interactive.
 	set_process_input(1)  # Receive global keyboard and mouse events for menu interaction.
 	queue_redraw()  # Draw the initial resource bar and button.
@@ -42,6 +49,8 @@ func toggle_menu(menu_id: String = "buildings") -> void:  # Toggle one separate 
 	if menu_open == 1 and active_menu == menu_id:  # Clicking the active navigation button closes its drawer.
 		close_menu()  # Collapse the drawer and restore the full map.
 		return  # Finished.
+	if _manager != null and (menu_open == 0 or active_menu != menu_id):  # Entering another menu starts with fresh feedback.
+		_manager.status_message = ""  # Do not carry inspection text from another menu into building cards.
 	if menu_open == 0 and _manager != null and _manager.placement_active == 1:  # Opening the library abandons any old map preview.
 		_manager.cancel_placement()  # Keep map placement inactive while browsing cards.
 	active_menu = menu_id  # Switch to the requested separate menu.
@@ -152,6 +161,8 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Full-screen HUD scale; map stays untouched beneath.
 	var margin: float = 24.0 * s  # Outer safe spacing.
 	var top_bar: Dictionary = _top_bar_layout(s)  # Shared navigation and resource geometry.
+	if active_menu == "buildings":  # Buildings cards live inside the supplied separate parchment menu card.
+		return _layout_building_card_menu(s, top_bar)  # Clip every building control and card to its dark interior.
 	var panel_width: float = minf(size.x - margin * 2.0, 700.0 * s)  # Compact drawer leaves most of the map visible.
 	if size.x < 560.0 * s:  # Narrow windows use the available width rather than overflowing.
 		panel_width = size.x - margin * 2.0  # Fit the drawer to small screens.
@@ -205,6 +216,55 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 			else:  # Entry card record includes its MenuEntry.
 				cards.append({"rect": rect, "entry": entries[card_index]})  # Pair layout with entry data.
 	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
+
+
+# Lays out the Buildings navigation inside the dark interior of the supplied parchment menu card.
+func _layout_building_card_menu(s: float, top_bar: Dictionary) -> Dictionary:  # Geometry for card-contained building cards only.
+	var aspect: float = BUILDING_FRAME_SIZE.x / BUILDING_FRAME_SIZE.y  # Supplied artwork aspect ratio.
+	var margin: float = 24.0 * s  # Screen-edge spacing matching top HUD.
+	var width_limited_height: float = maxf(1.0, size.x - margin * 2.0) / aspect  # Largest height fitting narrow screens.
+	var frame_height: float = minf(size.y * 0.92, width_limited_height)  # Keep card on screen without touching top HUD.
+	var frame_width: float = frame_height * aspect  # Preserve supplied portrait proportions.
+	var frame_rect: Rect2 = Rect2(size.x - margin - frame_width, (size.y - frame_height) * 0.5, frame_width, frame_height)  # Separate right-side Buildings menu card.
+	var scale_x: float = frame_width / BUILDING_FRAME_SIZE.x  # Artwork horizontal scale.
+	var scale_y: float = frame_height / BUILDING_FRAME_SIZE.y  # Artwork vertical scale.
+	var content: Rect2 = Rect2(frame_rect.position + Vector2(BUILDING_CONTENT_RECT.position.x * scale_x, BUILDING_CONTENT_RECT.position.y * scale_y), Vector2(BUILDING_CONTENT_RECT.size.x * scale_x, BUILDING_CONTENT_RECT.size.y * scale_y))  # Dark interior safe area measured from supplied art.
+	var ms: float = clampf(minf(content.size.x / 1160.0, content.size.y / 730.0), 0.20, 4.0)  # Local scale for compact card-in-card typography.
+	var pad: float = 12.0 * ms  # Padding from the dark area boundary.
+	var header_height: float = 46.0 * ms  # Title line height.
+	var tabs_height: float = 84.0 * ms  # Two rows of category buttons.
+	var footer_height: float = 30.0 * ms  # Status or hint inside the bottom of the dark area.
+	var tab_gap: float = 4.0 * ms  # Gap between category buttons.
+	var tab_width: float = (content.size.x - pad * 2.0 - tab_gap * 2.0) / 3.0  # Three columns across dark area.
+	var tab_height: float = (tabs_height - tab_gap) * 0.5  # Two rows inside tabs band.
+	var tabs: Array[Rect2] = []  # Six category hit rectangles contained entirely in dark area.
+	for tab_index: int in range(6):  # Build two rows of three building categories.
+		var col: int = tab_index % 3  # Column index.
+		var row: int = int(tab_index / 3)  # Row index.
+		tabs.append(Rect2(content.position.x + pad + float(col) * (tab_width + tab_gap), content.position.y + header_height + float(row) * (tab_height + tab_gap), tab_width, tab_height))  # Contained tab rectangle.
+	var cards_area: Rect2 = Rect2(content.position.x + pad, content.position.y + header_height + tabs_height + 4.0 * ms, content.size.x - pad * 2.0, maxf(1.0, content.size.y - header_height - tabs_height - footer_height - 8.0 * ms))  # Card region entirely inside dark area.
+	var columns: int = 2 if cards_area.size.x >= 260.0 * ms else 1  # Two columns when width allows.
+	var gap: float = 10.0 * ms  # Card gap inside the dark area.
+	var card_width: float = (cards_area.size.x - gap * float(columns - 1)) / float(columns)  # Individual card width.
+	var card_height: float = CARD_HEIGHT * ms  # Individual card height.
+	var row_stride: float = card_height + gap  # Vertical row spacing.
+	var visible_rows: int = int(floor((cards_area.size.y + gap) / row_stride))  # Only complete rows fully inside dark area.
+	var definitions: Array[BuildingDefinition] = _manager.catalog.get_for_category(CATEGORIES[selected_category])  # Selected category from data catalog.
+	var item_count: int = definitions.size()  # Building cards in category.
+	var total_rows: int = int(ceil(float(item_count) / float(columns)))  # Total card rows.
+	var max_scroll: int = maxi(0, total_rows - visible_rows)  # Highest legal scroll offset.
+	scroll_row = clampi(scroll_row, 0, max_scroll)  # Keep browsing inside available rows.
+	var cards: Array[Dictionary] = []  # Visible card records clipped by geometry.
+	if visible_rows > 0:  # Only when at least one full row fits.
+		for card_index: int in range(scroll_row * columns, item_count):  # Walk visible records.
+			var relative_index: int = card_index - scroll_row * columns  # Position inside visible slice.
+			var col: int = relative_index % columns  # Card column.
+			var row: int = int(relative_index / columns)  # Card relative row.
+			if row >= visible_rows:  # Stop before exceeding dark area height.
+				break  # Remaining cards available by scrolling.
+			var rect: Rect2 = Rect2(cards_area.position.x + float(col) * (card_width + gap), cards_area.position.y + float(row) * row_stride, card_width, card_height)  # Card rectangle clamped to the dark window.
+			cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair contained rect with building data.
+	return {"scale": s, "menu_scale": ms, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": frame_rect, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete card-contained layout.
 
 
 # Calculates navigation buttons and live resource pills, wrapping only when screen width requires it.
@@ -289,6 +349,9 @@ func _draw_top_bar(layout: Dictionary, s: float) -> void:  # Compact navigation 
 
 # Draws the right-side card browser panel with category tabs and visible cards.
 func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu.
+	if active_menu == "buildings":  # Buildings uses the newly supplied parchment menu card.
+		_draw_building_menu_in_card(layout, float(layout["menu_scale"]))  # Keep every building card inside its dark area.
+		return  # Building menu fully painted.
 	var panel: Rect2 = layout["panel"] as Rect2  # Panel outer rectangle.
 	_box(panel, Color(0.090, 0.071, 0.058, 0.975), Color("b29362"), 2.0 * s, 14.0 * s)  # Ordinary drawer panel beside the map.
 	var title_fs: int = maxi(12, int(round(30.0 * s)))  # Header font size.
@@ -316,6 +379,38 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _fit(_manager.status_message, maxi(8, int(round(15.0 * s))), panel.size.x - inner * 2.0), maxi(8, int(round(15.0 * s))), GOLD)  # Show latest message.
 	elif (layout["content"] as Rect2).end.y + float(layout["row_height"]) < panel.end.y - 34.0 * s:  # Hint about browsing when room remains.
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _menu_hint(), maxi(8, int(round(15.0 * s))), MUTED)  # Friendly instruction for active menu.
+
+
+# Draws the supplied parchment card and clips all building tabs, cards and hints inside its measured dark interior.
+func _draw_building_menu_in_card(layout: Dictionary, ms: float) -> void:  # Dedicated Buildings menu skin.
+	var frame_rect: Rect2 = layout["panel"] as Rect2  # Outer parchment artwork bounds.
+	var content: Rect2 = layout["content"] as Rect2  # Dark interior safe rectangle.
+	if _building_frame_texture != null:  # Guard asset loading.
+		draw_texture_rect(_building_frame_texture, frame_rect, 0)  # Paint supplied parchment frame unchanged outside cleaned dark interior.
+	draw_rect(content, Color("020202"), 1)  # Start the menu content on a clean dark surface inside the card.
+	var pad: float = 12.0 * ms  # Inner boundary padding.
+	var title_fs: int = maxi(9, int(round(29.0 * ms)))  # Menu heading size.
+	var hint_fs: int = maxi(8, int(round(14.0 * ms)))  # Hint caption size.
+	_text(Vector2(content.position.x + pad + 2.0 * ms, content.position.y + 30.0 * ms), _fit("BUILDING CARDS", title_fs, content.size.x - pad * 2.0 - 100.0 * ms), title_fs, CREAM)  # Heading inside dark area.
+	_text_right(content.end.x - pad - 2.0 * ms, content.position.y + 29.0 * ms, "Esc to close", hint_fs, MUTED)  # Close hint inside dark area.
+	var tabs: Array[Rect2] = layout["tabs"] as Array[Rect2]  # Category hit rectangles.
+	var tab_fs: int = maxi(8, int(round(18.0 * ms)))  # Category label size.
+	for tab_index: int in range(tabs.size()):  # Draw all six categories inside dark area.
+		var tab: Rect2 = tabs[tab_index]  # Current contained tab rectangle.
+		var active: int = int(tab_index == selected_category)  # Selected category state.
+		var hover: int = int(tab.has_point(_mouse_pos))  # Hover feedback.
+		var fill: Color = Color("76552b") if active == 1 else (Color("423328") if hover == 1 else Color("30251e"))  # Tab fill states.
+		_box(tab, fill, GOLD if active == 1 else Color("745f48"), (1.6 if active == 1 else 1.0) * ms, 6.0 * ms)  # Fitted category button.
+		_text_centered(tab, CATEGORIES[tab_index], tab_fs, CREAM if active == 1 else Color("d4c4aa"))  # Category caption.
+	var cards: Array[Dictionary] = layout["cards"] as Array[Dictionary]  # Only cards that fully fit inside dark area.
+	for card: Dictionary in cards:  # Paint individual building cards.
+		_draw_card(card, ms)  # Entire card rectangle and every detail stays inside the dark window.
+	var footer_y: float = content.end.y - 10.0 * ms  # Feedback baseline near bottom of dark area.
+	var footer_fs: int = maxi(8, int(round(14.0 * ms)))  # Footer text size.
+	if not _manager.status_message.is_empty():  # Show lock, affordability or save feedback within the card.
+		_text(Vector2(content.position.x + pad + 2.0 * ms, footer_y), _fit(_manager.status_message, footer_fs, content.size.x - pad * 2.0), footer_fs, GOLD)  # Fitted status text.
+	else:  # Default building menu guidance.
+		_text(Vector2(content.position.x + pad + 2.0 * ms, footer_y), _fit("Select an available building card to place it on the map.", footer_fs, content.size.x - pad * 2.0), footer_fs, MUTED)  # Instruction stays in dark area.
 
 
 # Draws one complete reusable building card with image, name, description, cost, size and unlock state.

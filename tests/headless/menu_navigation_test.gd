@@ -87,13 +87,18 @@ func _run_all() -> void:  # Full headless test on existing generated map.
 	_hud._input(_key(KEY_B))  # Open Buildings menu.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildings"), "B opens the separate Buildings navigation menu")  # Keyboard navigation.
 	var building_layout: Dictionary = _hud._layout()  # Building menu layout.
+	var building_content: Rect2 = building_layout["content"] as Rect2  # Dark interior of supplied building-menu card.
+	_check(int(_hud._building_frame_texture != null and _hud._building_frame_texture.get_size() == Vector2(669.0, 1007.0)), "new supplied 669 by 1007 parchment is loaded as the separate Buildings menu surface")  # Artwork used only around building cards.
+	_check(_inside(building_content, building_layout["panel"] as Rect2) == 1, "building menu dark interior lies fully inside parchment artwork")  # Safe inset rectangle.
 	_check(int((building_layout["tabs"] as Array).size() == 6), "Buildings menu provides six category tabs")  # Categories.
+	for tab_rect: Variant in building_layout["tabs"] as Array:  # Check every category control stays inside dark area.
+		_check(_inside(tab_rect as Rect2, building_content) == 1, "building category tab remains inside dark card area")  # No tab overlap with parchment.
 	var building_cards: Array = building_layout["cards"] as Array  # Residential building cards.
 	_check(int(building_cards.size() == 2 and building_cards[0].has("definition")), "individual building cards appear inside Buildings menu")  # Building card records.
 	for card: Variant in building_cards:  # Every building card is complete and contained.
 		var record: Dictionary = card as Dictionary  # Card record.
 		var def: BuildingDefinition = record["definition"] as BuildingDefinition  # Building data.
-		_check(int(not def.display_name.is_empty() and not def.description.is_empty() and not def.style.is_empty() and def.cost.size() > 0 and def.size.x > 0 and _inside(record["rect"] as Rect2, building_layout["panel"] as Rect2) == 1), "building card has own image data, name, description, cost, dimensions and category: " + def.id)  # Complete card contract.
+		_check(int(not def.display_name.is_empty() and not def.description.is_empty() and not def.style.is_empty() and def.cost.size() > 0 and def.size.x > 0 and _inside(record["rect"] as Rect2, building_content) == 1), "building card has own image data, name, description, cost, dimensions and sits wholly inside dark card area: " + def.id)  # Complete card contract and strict containment.
 	_click((nav[1] as Dictionary)["rect"].get_center())  # Click Food navigation button.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "food"), "clicking Food switches to its own navigation menu")  # Pointer navigation.
 	var food_layout: Dictionary = _hud._layout()  # Food menu layout.
@@ -147,11 +152,18 @@ func _run_all() -> void:  # Full headless test on existing generated map.
 			var entry_layout: Dictionary = _hud._layout()  # Responsive layout.
 			var panel: Rect2 = entry_layout["panel"] as Rect2  # Drawer bounds.
 			var controls_fit: int = _inside(panel, screen_space)  # Panel stays on screen.
+			var card_fit: int = 1  # Assume no overflow by cards.
 			for nav_record: Variant in entry_layout["nav"] as Array:  # Nav controls stay on screen.
 				controls_fit = mini(controls_fit, _inside((nav_record as Dictionary)["rect"] as Rect2, screen_space))  # Check each button.
 			for pill_record: Variant in entry_layout["pills"] as Array:  # Resource pills stay on screen.
 				controls_fit = mini(controls_fit, _inside((pill_record as Dictionary)["rect"] as Rect2, screen_space))  # Check each pill.
-			var card_fit: int = 1  # Assume no overflow by cards.
+			if str(menu_item["id"]) == "buildings":  # Building fields must be clipped inside the dark artwork interior.
+				var dark: Rect2 = entry_layout["content"] as Rect2  # Supplied card dark window.
+				controls_fit = mini(controls_fit, _inside(dark, panel))  # Dark area lies inside parchment artwork.
+				for tab_record: Variant in entry_layout["tabs"] as Array:  # Category buttons must stay in dark area.
+					card_fit = mini(card_fit, _inside(tab_record as Rect2, dark))  # Check contained tab.
+				for card_record: Variant in entry_layout["cards"] as Array:  # Individual building cards must never cross parchment.
+					card_fit = mini(card_fit, _inside((card_record as Dictionary)["rect"] as Rect2, dark))  # Check strict interior containment.
 			for card_record: Variant in entry_layout["cards"] as Array:  # Every visible card stays within its drawer.
 				card_fit = mini(card_fit, _inside((card_record as Dictionary)["rect"] as Rect2, panel))  # Check containment.
 			_check(int(controls_fit == 1 and card_fit == 1), "separate menu %s stays contained at %s" % [str(menu_item["id"]), str(target_size)])  # Responsive non-overflow.
