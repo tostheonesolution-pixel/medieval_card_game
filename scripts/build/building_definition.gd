@@ -11,6 +11,7 @@ var unlock_level: int  # Settlement level required before the building card can 
 var style: String  # Art style key selecting the top-down procedural building illustration.
 var roof_color: Color  # Primary roof colour used by card art and placed buildings.
 var wall_color: Color  # Primary wall, yard, or stone colour used by the art renderer.
+var build_seconds: float  # Real-time seconds required to progress this building from 0 to 100 percent.
 
 
 # Copies one catalog data dictionary into a strongly described reusable definition.
@@ -25,3 +26,4 @@ func _init(data: Dictionary) -> void:  # Build a definition from a plain data ro
 	style = str(data.get("style", "cottage"))  # Read the procedural illustration style.
 	roof_color = data.get("roof_color", Color("a85b43"))  # Read the roof accent colour.
 	wall_color = data.get("wall_color", Color("c9b18d"))  # Read the wall or ground accent colour.
+	build_seconds = maxf(0.5, float(data.get("build_seconds", 16.0)))  # Read construction duration independently from art and cost.

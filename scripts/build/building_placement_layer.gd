@@ -36,7 +36,7 @@ func _draw() -> void:  # Render every persistent building and the live placement
 			continue  # Leave the rest of the world renderable.
 		var placed_cells: Vector2i = _manager.get_rotated_cells(definition, plot.rotation)  # Oriented footprint dimensions.
 		var center: Vector2 = origin + (Vector2(plot.grid_x, plot.grid_y) + Vector2(placed_cells) * 0.5) * grid  # World center of the occupied footprint.
-		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0)  # Individual building card on the map.
+		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0, plot.construction_progress)  # Individual building card with stage art, scaffolding and progress until complete.
 	for item: Variant in _manager.deployed.values():  # Draw every persistent person, food, and unit card.
 		var entity: PlacedEntity = item as PlacedEntity  # Typed deployed card record.
 		var entry: MenuEntry = _manager.menu_catalog.get_by_id(entity.entry_id)  # Resolve card icon, tint, name and footprint.

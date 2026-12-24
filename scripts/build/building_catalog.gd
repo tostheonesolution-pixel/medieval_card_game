@@ -10,20 +10,20 @@ var _all: Array[BuildingDefinition] = []  # Ordered definitions for category bro
 
 # Builds the initial test library while keeping all building data outside the UI.
 func _init() -> void:  # Populate the small starter set for the complete construction system.
-	_add("cottage", "Timber Cottage", "Residential", "A cozy timber home for a growing medieval family.", {"gold": 55, "wood": 35, "stone": 10}, Vector2i(2, 2), 1, "cottage", Color("b8583c"), Color("d2b48c"))  # Starter Residential building.
-	_add("manor", "Lord's Manor", "Residential", "A grand estate that raises the prestige of the realm.", {"gold": 160, "wood": 80, "stone": 60}, Vector2i(3, 3), 2, "manor", Color("426b8f"), Color("c7b299"))  # Locked Residential expansion example.
-	_add("farm", "Wheat Farm", "Agriculture", "Golden fields and a barn supplying the city with grain.", {"gold": 45, "wood": 25, "food": 10}, Vector2i(3, 2), 1, "farm", Color("c79a43"), Color("8b5e3c"))  # Starter Agriculture building.
-	_add("stonecutter", "Stonecutter", "Production", "A mason's workshop cutting quarry stone for construction.", {"gold": 60, "wood": 30, "stone": 15}, Vector2i(2, 2), 1, "stonecutter", Color("735f52"), Color("99958c"))  # Starter Production building.
-	_add("siege_workshop", "Siege Workshop", "Production", "Master engineers build engines of war for the realm.", {"gold": 220, "wood": 120, "stone": 90}, Vector2i(3, 3), 3, "siege", Color("5f4d3c"), Color("8b6b4a"))  # Locked Production expansion example.
-	_add("market", "Market Stall", "Commerce", "Bustling stalls where farmers and craftsmen trade their wares.", {"gold": 75, "wood": 40, "stone": 15}, Vector2i(3, 2), 1, "market", Color("b34a42"), Color("e0c699"))  # Starter Commerce building.
-	_add("healer", "Healer's Hut", "Services", "Herbalists tend the sick and keep the townsfolk healthy.", {"gold": 70, "wood": 30, "stone": 20, "food": 15}, Vector2i(2, 2), 1, "healer", Color("4b8b63"), Color("d9cfb3"))  # Starter Services building.
-	_add("watchtower", "Watchtower", "Military", "A stout stone tower guarding the roads and borders.", {"gold": 90, "wood": 20, "stone": 55}, Vector2i(2, 2), 1, "watchtower", Color("55606b"), Color("9a9da1"))  # Starter Military building.
-	_add("barracks", "Royal Barracks", "Military", "A fortified garrison for soldiers protecting the kingdom.", {"gold": 200, "wood": 100, "stone": 100, "food": 20}, Vector2i(3, 3), 3, "barracks", Color("8f3f3f"), Color("a79a86"))  # Locked Military expansion example.
+	_add("cottage", "Timber Cottage", "Residential", "A cozy timber home for a growing medieval family.", {"gold": 55, "wood": 35, "stone": 10}, Vector2i(2, 2), 1, "cottage", Color("b8583c"), Color("d2b48c"), 16.0)  # Starter Residential building.
+	_add("manor", "Lord's Manor", "Residential", "A grand estate that raises the prestige of the realm.", {"gold": 160, "wood": 80, "stone": 60}, Vector2i(3, 3), 2, "manor", Color("426b8f"), Color("c7b299"), 38.0)  # Locked Residential expansion example.
+	_add("farm", "Wheat Farm", "Agriculture", "Golden fields and a barn supplying the city with grain.", {"gold": 45, "wood": 25, "food": 10}, Vector2i(3, 2), 1, "farm", Color("c79a43"), Color("8b5e3c"), 18.0)  # Starter Agriculture building.
+	_add("stonecutter", "Stonecutter", "Production", "A mason's workshop cutting quarry stone for construction.", {"gold": 60, "wood": 30, "stone": 15}, Vector2i(2, 2), 1, "stonecutter", Color("735f52"), Color("99958c"), 20.0)  # Starter Production building.
+	_add("siege_workshop", "Siege Workshop", "Production", "Master engineers build engines of war for the realm.", {"gold": 220, "wood": 120, "stone": 90}, Vector2i(3, 3), 3, "siege", Color("5f4d3c"), Color("8b6b4a"), 42.0)  # Locked Production expansion example.
+	_add("market", "Market Stall", "Commerce", "Bustling stalls where farmers and craftsmen trade their wares.", {"gold": 75, "wood": 40, "stone": 15}, Vector2i(3, 2), 1, "market", Color("b34a42"), Color("e0c699"), 22.0)  # Starter Commerce building.
+	_add("healer", "Healer's Hut", "Services", "Herbalists tend the sick and keep the townsfolk healthy.", {"gold": 70, "wood": 30, "stone": 20, "food": 15}, Vector2i(2, 2), 1, "healer", Color("4b8b63"), Color("d9cfb3"), 24.0)  # Starter Services building.
+	_add("watchtower", "Watchtower", "Military", "A stout stone tower guarding the roads and borders.", {"gold": 90, "wood": 20, "stone": 55}, Vector2i(2, 2), 1, "watchtower", Color("55606b"), Color("9a9da1"), 28.0)  # Starter Military building.
+	_add("barracks", "Royal Barracks", "Military", "A fortified garrison for soldiers protecting the kingdom.", {"gold": 200, "wood": 100, "stone": 100, "food": 20}, Vector2i(3, 3), 3, "barracks", Color("8f3f3f"), Color("a79a86"), 40.0)  # Locked Military expansion example.
 
 
 # Registers one readable catalog row as a reusable definition.
-func _add(id: String, display_name: String, category: String, description: String, cost: Dictionary, size: Vector2i, unlock_level: int, style: String, roof: Color, wall: Color) -> void:  # Create and index one building definition.
-	var definition: BuildingDefinition = BuildingDefinition.new({"id": id, "name": display_name, "category": category, "description": description, "cost": cost, "size": size, "unlock_level": unlock_level, "style": style, "roof_color": roof, "wall_color": wall})  # Build the reusable object.
+func _add(id: String, display_name: String, category: String, description: String, cost: Dictionary, size: Vector2i, unlock_level: int, style: String, roof: Color, wall: Color, build_seconds: float) -> void:  # Create and index one building definition.
+	var definition: BuildingDefinition = BuildingDefinition.new({"id": id, "name": display_name, "category": category, "description": description, "cost": cost, "size": size, "unlock_level": unlock_level, "style": style, "roof_color": roof, "wall_color": wall, "build_seconds": build_seconds})  # Build the reusable object.
 	_by_id[id] = definition  # Index for O(1) lookup by id.
 	_all.append(definition)  # Preserve catalog order for browsing.
 

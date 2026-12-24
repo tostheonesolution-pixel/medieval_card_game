@@ -31,6 +31,7 @@ var _hydrology: TerrainHydrology = null  # Read-only reference to existing gener
 var _attached: int = 0  # Integer one after the construction layer is live.
 var _next_uid: int = 1  # Monotonic suffix for newly placed building ids.
 var _next_entity_uid: int = 1  # Monotonic suffix for newly placed non-building card ids.
+var _save_progress_accumulator: float = 0.0  # Seconds since last periodic mid-construction save.
 var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space mouse target used for rotation refresh.
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
@@ -69,6 +70,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	occupancy.clear()  # Clear occupied-cell index first.
 	_next_uid = 1  # Reset instance id counter for deterministic new uids.
 	_next_entity_uid = 1  # Reset card entity id counter.
+	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
 	selected_entry = null  # Start with no selected non-building item.
@@ -112,11 +114,43 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Make the HUD responsive to viewport changes.
 
 
-# Advances the snapped transparent preview under the real mouse while placement is active.
-func _process(_delta: float) -> void:  # Update preview target every rendered frame.
-	if _attached == 0 or placement_active == 0 or (selected_definition == null and selected_entry == null) or camera == null:  # Skip when not placing.
-		return  # Nothing to update outside placement mode.
-	update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
+# Advances real-time construction sites and the snapped transparent placement preview.
+func _process(delta: float) -> void:  # Update every rendered frame.
+	if _attached == 0:  # Wait until attached to the existing world.
+		return  # Nothing to advance yet.
+	_advance_construction(delta)  # Progress all incomplete placed buildings.
+	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null:  # Update active preview target.
+		update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
+
+
+# Advances every under-construction building and saves progress periodically and on completion.
+func _advance_construction(delta: float) -> void:  # Real-time construction stage driver.
+	if delta <= 0.0 or placed.is_empty():  # Skip idle or empty settlements.
+		return  # No progress to apply.
+	var progressed: int = 0  # Integer one when any site advanced.
+	var completed_names: Array[String] = []  # Buildings that reached 100 percent this frame.
+	for item: Variant in placed.values():  # Visit every placed building once.
+		var plot: PlacedBuilding = item as PlacedBuilding  # Typed placed record.
+		if plot.construction_progress >= 1.0:  # Completed buildings stay complete.
+			continue  # Skip finished sites.
+		var before: float = plot.construction_progress  # Previous normalized progress.
+		var duration: float = maxf(0.5, plot.construction_duration)  # Avoid divide by zero on damaged saves.
+		plot.construction_progress = minf(1.0, before + delta / duration)  # Advance by real elapsed seconds.
+		if plot.construction_progress > before:  # Real progress was applied.
+			progressed = 1  # Mark visual update required.
+		if plot.construction_progress >= 1.0:  # Newly completed building.
+			var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve display name.
+			if definition != null:  # Safely ignore unknown future definitions.
+				completed_names.append(definition.display_name)  # Record completion notice.
+	if progressed == 0:  # No site moved this frame.
+		return  # Avoid unnecessary redraws and saves.
+	_save_progress_accumulator += delta  # Accumulate elapsed progress time.
+	if not completed_names.is_empty():  # Announce finished construction.
+		status_message = "Completed %s" % completed_names[completed_names.size() - 1]  # Show completion feedback.
+	if _save_progress_accumulator >= 1.0 or not completed_names.is_empty():  # Persist periodically and exactly at completion.
+		_save_progress_accumulator = 0.0  # Reset autosave timer.
+		save_state()  # Keep mid-construction progress and completion durable.
+	_refresh_visuals()  # Repaint stages, scaffolding, progress bars and hover previews.
 
 
 # Handles placement confirmation, cancellation and rotation from the world-space input bridge inside the game viewport.
@@ -332,10 +366,10 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 		preview_reason = str(verdict["reason"])  # Store reason.
 		_refresh_visuals()  # Redraw preview and feedback.
 		return 0  # Do not deduct resources or place anything.
-	var plot: PlacedBuilding = PlacedBuilding.new({"uid": _make_uid(), "definition_id": definition.id, "grid_x": preview_grid.x, "grid_y": preview_grid.y, "rotation": rotation})  # Create persistent instance record.
+	var plot: PlacedBuilding = PlacedBuilding.new({"uid": _make_uid(), "definition_id": definition.id, "grid_x": preview_grid.x, "grid_y": preview_grid.y, "rotation": rotation, "construction_progress": 0.0, "construction_duration": definition.build_seconds})  # New buildings begin an animated construction site at zero percent.
 	_commit_plot(plot)  # Occupy cells and add placed building only now.
 	bank.deduct(definition.cost)  # Deduct construction resources only after successful placement.
-	status_message = "Built %s" % definition.display_name  # Positive construction feedback.
+	status_message = "Construction started: %s" % definition.display_name  # Announce the newly started construction, not instant completion.
 	placement_active = 0  # Leave placement mode after one successful building.
 	selected_definition = null  # Clear selected card.
 	placement_kind = ""  # Return to idle placement type.
@@ -464,6 +498,7 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	bank.reset_starting()  # Clear old economy before restoring.
 	_next_uid = 1  # Reset id allocator before restore.
 	_next_entity_uid = 1  # Reset entity id allocator.
+	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
 	_load_persisted_state()  # Reload saved bank and buildings.
 	_refresh_visuals()  # Redraw restored buildings and cards.
 
@@ -483,7 +518,16 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+
+
+# Returns how many placed buildings are still actively under construction.
+func get_under_construction_count() -> int:  # O(n) status helper for HUD, diagnostics and tests.
+	var total: int = 0  # Count active sites.
+	for item: Variant in placed.values():  # Visit each placed building.
+		if (item as PlacedBuilding).construction_progress < 1.0:  # Not yet complete.
+			total += 1  # Count active site.
+	return total  # Return active sites count.
 
 
 # Returns the individual placed card under a world-space cursor position for hover inspection.
@@ -495,7 +539,7 @@ func get_hovered_card(world_position: Vector2) -> Dictionary:  # O(1) lookup fro
 	if placed.has(uid):  # Building card.
 		var plot: PlacedBuilding = placed[uid] as PlacedBuilding  # Placed building record.
 		var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve building stats.
-		return {"type": "building", "definition": definition} if definition != null else {}  # Return data for preview.
+		return {"type": "building", "definition": definition, "plot": plot} if definition != null else {}  # Include live progress for preview.
 	if deployed.has(uid):  # Person, food, or unit card.
 		var entity: PlacedEntity = deployed[uid] as PlacedEntity  # Placed entry record.
 		var info: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve entry stats.

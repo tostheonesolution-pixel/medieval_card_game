@@ -400,8 +400,27 @@ func _draw_preview_card(source: Dictionary, rect: Rect2, scale_value: float) -> 
 	_box(Rect2(rect.position - Vector2.ONE * pad, rect.size + Vector2.ONE * pad * 2.0), Color(0.055, 0.043, 0.034, 0.97), GOLD, 2.0 * scale_value, 13.0 * scale_value)  # Popup frame separates card from map.
 	if source.has("definition"):  # Building card data.
 		_draw_card({"rect": rect, "definition": source["definition"] as BuildingDefinition}, scale_value)  # Enlarged building card with name and stats.
+		if source.has("plot"):  # Placed building has live construction state.
+			var plot: PlacedBuilding = source["plot"] as PlacedBuilding  # Inspect placed building progress.
+			if plot.construction_progress < 1.0:  # Show progress and stage until complete.
+				_draw_construction_preview_badge(rect, plot, scale_value)  # Overlay percentage and stage on enlarged card.
 	elif source.has("entry"):  # Person, food, unit, or resource card data.
 		_draw_entry_card({"rect": rect, "entry": source["entry"] as MenuEntry}, scale_value)  # Enlarged entry card with details.
+
+
+# Adds a live construction badge and tiny progress strip to a hovered map building card.
+func _draw_construction_preview_badge(rect: Rect2, plot: PlacedBuilding, scale_value: float) -> void:  # Display stage and percent while building is unfinished.
+	var pad: float = 10.0 * scale_value  # Match card inner padding.
+	var icon_rect: Rect2 = Rect2(rect.position.x + pad, rect.position.y + pad, rect.size.x - pad * 2.0, 92.0 * scale_value)  # Match building art window.
+	var badge_height: float = 27.0 * scale_value  # Badge strip height.
+	var badge: Rect2 = Rect2(icon_rect.position.x + 3.0 * scale_value, icon_rect.end.y - badge_height - 3.0 * scale_value, icon_rect.size.x - 6.0 * scale_value, badge_height)  # Inside artwork window.
+	_box(badge, Color(0.075, 0.06, 0.045, 0.94), Color(0.76, 0.61, 0.36, 0.72), 1.0 * scale_value, 5.0 * scale_value)  # Clear status ribbon.
+	var percent: int = int(floor(plot.construction_progress * 100.0))  # Whole-number progress percent.
+	var stage: String = WorldEntityArt.get_stage_name(plot.construction_progress)  # Read construction stage name.
+	_text_centered(badge, "%d%%  •  %s" % [percent, stage], maxi(8, int(round(15.0 * scale_value))), Color("f2d78e"))  # Name current stage and percentage.
+	var track: Rect2 = Rect2(badge.position.x + 6.0 * scale_value, badge.end.y - 4.5 * scale_value, badge.size.x - 12.0 * scale_value, 2.2 * scale_value)  # Thin progress track inside badge bottom.
+	draw_rect(track, Color(0.18, 0.15, 0.12, 0.95), 1)  # Empty bar.
+	draw_rect(Rect2(track.position, Vector2(track.size.x * plot.construction_progress, track.size.y)), GREEN, 1)  # Current construction fill.
 
 
 # Draws the right-side removable panel with category tabs and visible cards.

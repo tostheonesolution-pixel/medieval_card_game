@@ -79,6 +79,10 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 	var before_stone: int = int(_manager.bank.resources["stone"])  # Record stone before construction.
 	_check(int(_manager.confirm_placement() == 1), "valid placement confirms successfully")  # Build confirmation.
 	_check(int(_manager.placed.size() == 1 and _manager.occupancy.size() == 4 and _manager.placement_active == 0), "placed building persists and reserves its footprint")  # Build state.
+	var new_cottage_plot: PlacedBuilding = _manager.placed.values()[0] as PlacedBuilding  # Freshly placed building record.
+	_check(int(new_cottage_plot.construction_progress == 0.0 and new_cottage_plot.construction_duration == cottage.build_seconds and _manager.get_under_construction_count() == 1), "new building starts at zero percent with its authored construction duration")  # Construction begins incomplete.
+	_check(int(WorldEntityArt.get_stage_name(0.05) == "Foundation" and WorldEntityArt.get_stage_name(0.4) == "Raising timber" and WorldEntityArt.get_stage_name(0.65) == "Roof and walls" and WorldEntityArt.get_stage_name(0.9) == "Finishing" and WorldEntityArt.get_stage_name(1.0) == "Complete"), "construction progress maps to distinct staged 2D visuals ending in complete state")  # Stage boundaries.
+	_check(int(_manager.status_message == "Construction started: Timber Cottage"), "placement announces started construction rather than instant completion")  # Placement feedback.
 	_check(int(int(_manager.bank.resources["gold"]) == before_gold - int(cottage.cost["gold"]) and int(_manager.bank.resources["wood"]) == before_wood - int(cottage.cost["wood"]) and int(_manager.bank.resources["stone"]) == before_stone - int(cottage.cost["stone"])), "resources are deducted exactly once after success")  # Economy deduction.
 	var cottage_center: Vector2 = TerrainProfile.ISLAND_ORIGIN + (Vector2(cottage_site) + Vector2(1.0, 1.0)) * BuildingCatalog.GRID_SIZE  # Center of placed cottage footprint.
 	var cottage_hover: Dictionary = _manager.get_hovered_card(cottage_center)  # World hover lookup for placed building card.
@@ -115,6 +119,39 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 		if plot.definition_id == "farm" and plot.rotation == 1 and plot.grid_x == farm_site.x and plot.grid_y == farm_site.y:  # Verify rotated farm geometry.
 			restored_rotated += 1  # Mark restored rotation.
 	_check(int(restored_ids == 1 and restored_rotated == 1), "placed buildings reload with ids, positions and rotation intact")  # Geometry persisted.
+	var farm_plot: PlacedBuilding = null  # Restored farm used for progression checks.
+	for item: Variant in _manager.placed.values():  # Find restored rotated farm.
+		if (item as PlacedBuilding).definition_id == "farm":  # Farm record.
+			farm_plot = item as PlacedBuilding  # Keep mutable progress record.
+	_check(int(farm_plot != null and farm_plot.construction_progress < 1.0 and farm_plot.construction_duration == farm.build_seconds), "fresh building placement is saved and reloads still under construction")  # Initial progress persistence.
+	_manager._process(4.0)  # Advance real-time construction by four seconds.
+	var progressed_cottage: PlacedBuilding = _manager.placed.values().filter(func(item): return (item as PlacedBuilding).definition_id == "cottage")[0] as PlacedBuilding  # Reloaded cottage record.
+	_check(int(absf(progressed_cottage.construction_progress - 4.0 / cottage.build_seconds) < 0.0001), "construction progress advances by elapsed time over authored duration")  # Completed reload points manager to restored cottage.
+	_check(int(progressed_cottage.construction_progress > 0.0 and progressed_cottage.construction_progress < 1.0 and _manager.get_under_construction_count() == 2), "partially built sites remain actively under construction")  # Mid construction.
+	_manager._process(2.0)  # Advance further so autosave stores six seconds.
+	var progressed_farm: PlacedBuilding = _manager.placed.values().filter(func(item): return (item as PlacedBuilding).definition_id == "farm")[0] as PlacedBuilding  # Farm after six seconds.
+	var mid_progress: float = progressed_farm.construction_progress  # Snapshot partial progress.
+	_check(int(absf(mid_progress - 6.0 / farm.build_seconds) < 0.001), "construction advances continuously during real-time processing")  # Continuous time.
+	_manager.reload_from_disk()  # Reload mid-construction autosave.
+	var reloaded_progress: float = 0.0  # Read restored partial progress.
+	for item: Variant in _manager.placed.values():  # Inspect restored progress.
+		if (item as PlacedBuilding).definition_id == "farm":  # Farm record.
+			reloaded_progress = (item as PlacedBuilding).construction_progress  # Restore progress value.
+	_check(int(absf(reloaded_progress - mid_progress) < 0.001 and reloaded_progress < 1.0), "mid-construction progress and stages survive save and reload")  # Progress persistence.
+	_manager._process(30.0)  # Complete both construction sites.
+	_check(int(_manager.get_under_construction_count() == 0 and _manager.status_message.begins_with("Completed")), "reaching full duration completes construction and announces completion")  # Completion.
+	var all_complete: int = 1  # Assume every restored site reached one hundred percent.
+	for item: Variant in _manager.placed.values():  # Check final progress values.
+		if (item as PlacedBuilding).construction_progress < 1.0:  # Incomplete site after enough time.
+			all_complete = 0  # Mark failure.
+	_check(int(all_complete == 1 and WorldEntityArt.get_stage_name(1.0) == "Complete"), "completed buildings remove all unfinished construction stages")  # Complete visuals path.
+	_manager.reload_from_disk()  # Reload completion save.
+	var completed_saved: int = 1  # Verify completed progress persisted.
+	for item: Variant in _manager.placed.values():  # Check completed records after reload.
+		if (item as PlacedBuilding).construction_progress < 1.0:  # Legacy-compatible completion flag.
+			completed_saved = 0  # Mark failure.
+	_check(int(completed_saved == 1 and _manager.get_under_construction_count() == 0), "completed construction state persists across reload")  # Completed persistence.
+	_check(int(PlacedBuilding.new({"definition_id": "cottage"}).construction_progress == 1.0), "legacy saved buildings without progress load as already completed")  # Existing save compatibility.
 	var hud: BuildingHud = _manager._hud  # Inspect responsive custom-drawn interface.
 	hud.toggle_menu()  # B-style open of the normal Build Menu.
 	_check(int(hud.menu_open == 1 and hud.active_menu == "buildmenu" and hud.build_category == "buildings"), "Build Menu opens on its Buildings category")  # Menu open.
