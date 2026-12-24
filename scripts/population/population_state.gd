@@ -92,6 +92,7 @@ func _create_person(first_hint: String, surname: String, age: int, family_id: St
 	if not first_hint.is_empty() and not _used_names.has(first_hint + " " + surname):  # Use requested family first name when available.
 		person.person_name = first_hint + " " + surname  # Realistic family first name.
 	person.age = age  # Store unique individual age.
+	person.gender = Person.gender_for_name(person.person_name)  # Derive persistent gender from chosen given name.
 	person.family_id = family_id  # Empty means alone.
 	person.family_name = family_name  # Shared surname for family.
 	person.arrived_with_family = with_family  # Record how they arrived.

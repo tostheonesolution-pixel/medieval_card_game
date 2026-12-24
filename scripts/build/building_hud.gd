@@ -29,6 +29,8 @@ var _world_hover_key: String = ""  # Stable type and id used to repaint only on 
 var selected_person_id: String = ""  # Resident whose detailed information and assignment controls are open.
 var _person_detail_rect: Rect2 = Rect2()  # Last painted resident detail panel rectangle for hit testing.
 var _person_detail_buttons: Array[Dictionary] = []  # Clickable assignment controls inside resident detail panel.
+var _tooltip_rect: Rect2 = Rect2()  # Last painted card tooltip bounds for containment verification.
+var _tooltip_content: Dictionary = {}  # Last painted tooltip content for type-specific verification.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
@@ -479,6 +481,8 @@ func panel_height_for(panel: Rect2) -> float:  # Keep layout expression readable
 func _draw() -> void:  # Custom canvas paint callback.
 	if _manager == null or _manager.catalog == null:  # Wait for configured manager.
 		return  # Nothing to draw yet.
+	_tooltip_rect = Rect2()  # Clear previous frame's tooltip bounds before painting hover state.
+	_tooltip_content = {}  # Clear previous frame's tooltip content.
 	var layout: Dictionary = _layout()  # Compute shared responsive layout.
 	var s: float = float(layout["scale"])  # UI scale factor.
 	_draw_top_bar(layout, s)  # Always-visible resource bar and Buildings toggle.
@@ -539,10 +543,12 @@ func _draw_menu_hover_preview(layout: Dictionary, s: float) -> void:  # Hover in
 	var gap: float = 24.0 * s  # Separation between detail card and menu.
 	var margin: float = 24.0 * s  # Screen safety margin.
 	var x: float = panel.position.x - gap - preview_size.x  # Prefer the visible map side left of the drawer.
-	if x < margin:  # No room beside panel on narrow screens.
-		return  # Avoid covering the menu or overflowing screen.
 	var y: float = clampf(panel.position.y, margin, maxf(margin, size.y - margin - preview_size.y))  # Keep card vertically inside screen.
-	_draw_preview_card(hovered, Rect2(x, y, preview_size.x, preview_size.y), preview_scale)  # Enlarged named stats card.
+	var preview_rect: Rect2 = Rect2(x, y, preview_size.x, preview_size.y)  # Enlarged card and tooltip anchor.
+	if x >= margin:  # Draw enlarged card whenever map-side space allows.
+		_draw_preview_card(hovered, preview_rect, preview_scale)  # Enlarged named stats card.
+	var tooltip_anchor: Rect2 = preview_rect if x >= margin else (hovered["rect"] as Rect2)  # Tooltip still works on narrow screens using hovered card bounds.
+	_draw_card_tooltip(hovered, tooltip_anchor, s)  # Small type-aware information panel accompanies every hovered card.
 
 
 # Draws an enlarged placed map card near the cursor with its name and stats.
@@ -552,8 +558,9 @@ func _draw_world_hover_preview(s: float) -> void:  # Hover inspection for placed
 	var preview_scale: float = s * 1.18  # Enlarged readable map card.
 	var preview_size: Vector2 = Vector2(330.0 * preview_scale, CARD_HEIGHT * preview_scale)  # Natural card dimensions.
 	var margin: float = 24.0 * s  # Screen safety margin.
-	if preview_size.x > size.x - margin * 2.0 or preview_size.y > size.y - margin * 2.0:  # Viewport too small for a complete preview.
-		return  # Do not overflow screen.
+	if preview_size.x > size.x - margin * 2.0 or preview_size.y > size.y - margin * 2.0:  # Viewport too small for a complete enlarged card.
+		_draw_card_tooltip(_world_hover, Rect2(_mouse_pos, Vector2.ONE), s)  # Still provide the small hovered-card information panel.
+		return  # Do not overflow screen with the enlarged preview.
 	var offset: Vector2 = Vector2(28.0 * s, 22.0 * s)  # Offset away from cursor so original tiny card stays visible.
 	var position: Vector2 = _mouse_pos + offset  # Start right/below cursor.
 	if position.x + preview_size.x > size.x - margin:  # Flip to left side near right edge.
@@ -562,7 +569,9 @@ func _draw_world_hover_preview(s: float) -> void:  # Hover inspection for placed
 		position.y = _mouse_pos.y - offset.y - preview_size.y  # Place preview above cursor.
 	position.x = clampf(position.x, margin, maxf(margin, size.x - margin - preview_size.x))  # Stay in screen horizontally.
 	position.y = clampf(position.y, margin, maxf(margin, size.y - margin - preview_size.y))  # Stay in screen vertically.
-	_draw_preview_card(_world_hover, Rect2(position, preview_size), preview_scale)  # Draw enlarged hovered map card.
+	var world_preview_rect: Rect2 = Rect2(position, preview_size)  # Enlarged map card and tooltip anchor.
+	_draw_preview_card(_world_hover, world_preview_rect, preview_scale)  # Draw enlarged hovered map card.
+	_draw_card_tooltip(_world_hover, world_preview_rect, s)  # Small information panel for the hovered world card.
 
 
 # Paints the popup backing and reuses the existing complete card renderers for consistent name and stats.
@@ -579,6 +588,100 @@ func _draw_preview_card(source: Dictionary, rect: Rect2, scale_value: float) -> 
 		_draw_entry_card({"rect": rect, "entry": source["entry"] as MenuEntry}, scale_value)  # Enlarged entry card with details.
 	elif source.has("person"):  # Live resident card data.
 		_draw_person_card({"rect": rect, "person": source["person"] as Person}, scale_value)  # Enlarged resident card with name, family and talents.
+
+
+# Wraps tooltip text to available width with bounded line count and a clean ellipsis.
+func _wrap_tooltip_text(text: String, font_size: int, max_width: float, max_lines: int) -> Array[String]:  # Word-aware compact wrapping.
+	var lines: Array[String] = []  # Completed lines.
+	var current: String = ""  # Current line being built.
+	for word: String in text.split(" ", 0):  # Preserve words rather than cutting mid-word when possible.
+		var candidate: String = word if current.is_empty() else current + " " + word  # Try appending this word.
+		if FONT.get_string_size(candidate, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= max_width:  # Fits current line.
+			current = candidate  # Keep widened line.
+			continue  # Next word.
+		if not current.is_empty():  # Flush completed line before processing word.
+			lines.append(current)  # Save line.
+			current = ""  # Start new line.
+		var piece: String = word  # Handle very long unbroken words.
+		while not piece.is_empty():  # Split only while necessary.
+			if FONT.get_string_size(piece, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= max_width:  # Whole remainder fits.
+				current = piece  # Keep remainder on line.
+				break  # Done with word.
+			var cut: int = piece.length() - 1  # Search longest fitting prefix.
+			while cut > 1 and FONT.get_string_size(piece.left(cut), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > max_width:  # Shrink prefix.
+				cut -= 1  # Try shorter prefix.
+			lines.append(piece.left(cut))  # Store fitted piece.
+			piece = piece.substr(cut)  # Continue overflow.
+	if not current.is_empty():  # Final partial line.
+		lines.append(current)  # Save it.
+	if lines.is_empty():  # Empty source text.
+		lines.append("")  # Keep one renderable line.
+	if lines.size() > max_lines:  # Bound panel height.
+		lines.resize(max_lines)  # Keep first lines.
+		var last_index: int = max_lines - 1  # Last visible line.
+		var last_line: String = lines[last_index]  # Trim to make room for ellipsis.
+		while last_line.length() > 0 and FONT.get_string_size(last_line + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > max_width:  # Fit ellipsis.
+			last_line = last_line.left(last_line.length() - 1)  # Remove one character.
+		lines[last_index] = last_line + "…"  # Signal truncated text.
+	return lines  # Wrapped lines.
+
+
+# Draws a compact type-aware tooltip panel adjacent to the enlarged card without covering the hovered card.
+func _draw_card_tooltip(source: Dictionary, anchor_rect: Rect2, s: float) -> void:  # Shared by every menu and world card type.
+	var content: Dictionary = CardTooltip.build(source, _manager)  # Unified labeled information rows.
+	if content.is_empty():  # No individual item data.
+		return  # Nothing to show.
+	var margin: float = 24.0 * s  # Screen safe margin.
+	var width: float = minf(360.0 * s, size.x - margin * 2.0)  # Small panel width bounded by screen.
+	if width < 80.0:  # Extreme tiny viewport.
+		return  # Cannot render meaningful content.
+	var padding: float = 11.0 * s  # Internal panel spacing.
+	var kind_fs: int = maxi(8, int(round(12.0 * s)))  # Small uppercase type caption.
+	var title_fs: int = maxi(10, int(round(18.0 * s)))  # Item title.
+	var label_fs: int = maxi(8, int(round(12.0 * s)))  # Field label size.
+	var value_fs: int = maxi(9, int(round(14.0 * s)))  # Field value size.
+	var line_height: float = roundf(float(value_fs) * 1.28)  # Deterministic wrapped line spacing.
+	var label_width: float = minf(154.0 * s, width * 0.44)  # Wide enough for full field names at every scale.
+	var column_gap: float = 8.0 * s  # Gap between labels and values.
+	var value_width: float = maxf(20.0, width - padding * 2.0 - label_width - column_gap)  # Wrapping column width.
+	var row_gap: float = 3.0 * s  # Separation between information rows.
+	var header_height: float = float(kind_fs + title_fs) + 10.0 * s  # Type caption and title.
+	var max_height: float = maxf(1.0, size.y - margin * 2.0)  # Never exceed viewport.
+	var row_layout: Array[Dictionary] = []  # Pre-wrapped rows for height computation.
+	var rows_height: float = 0.0  # Accumulated row height.
+	var content_limit: float = max_height - padding * 2.0 - header_height  # Available row height.
+	for row_item: Variant in content["rows"] as Array:  # Measure each row before drawing panel background.
+		var row: Dictionary = row_item as Dictionary  # Label/value pair.
+		var lines: Array[String] = _wrap_tooltip_text(str(row["value"]), value_fs, value_width, 3)  # Wrapped value, max three lines.
+		var row_height: float = float(lines.size()) * line_height  # Height for this value.
+		if rows_height + row_height + row_gap > content_limit and not row_layout.is_empty():  # Avoid overflowing tiny screens.
+			break  # Stop adding rows that cannot fit.
+		row_layout.append({"label": str(row["label"]), "lines": lines, "height": row_height})  # Store measured row.
+		rows_height += row_height + row_gap  # Advance height.
+	var panel_height: float = padding * 2.0 + header_height + rows_height  # Final compact panel height.
+	var panel_width: float = width  # Aliased for readability.
+	var x: float = clampf(anchor_rect.position.x, margin, maxf(margin, size.x - margin - panel_width))  # Align left with enlarged card.
+	var gap: float = 12.0 * s  # Separation from enlarged card.
+	var y: float = anchor_rect.end.y + gap  # Prefer directly below enlarged card.
+	if y + panel_height > size.y - margin:  # Not enough room below.
+		y = anchor_rect.position.y - gap - panel_height  # Place above enlarged card instead.
+	if y < margin:  # Both sides tight on small viewport.
+		y = clampf(anchor_rect.position.y + gap, margin, maxf(margin, size.y - margin - panel_height))  # Keep entire panel on screen.
+	var panel: Rect2 = Rect2(x, y, panel_width, panel_height)  # Compact non-card information panel bounds.
+	_tooltip_rect = panel  # Publish painted panel geometry for layout diagnostics.
+	_tooltip_content = content  # Publish painted type-specific tooltip data for verification.
+	_box(panel, Color(0.065, 0.052, 0.043, 0.975), Color("b29362"), 1.5 * s, 8.0 * s)  # Dark parchment-wood info panel matching HUD.
+	draw_line(Vector2(panel.position.x + padding, panel.position.y + padding + kind_fs + 3.0 * s), Vector2(panel.end.x - padding, panel.position.y + padding + kind_fs + 3.0 * s), Color("6f583d"), maxf(1.0, s))  # Subtle divider under type caption.
+	_text(Vector2(panel.position.x + padding, panel.position.y + padding + float(kind_fs)), str(content["kind"]).to_upper(), kind_fs, GOLD)  # Card type caption.
+	_text(Vector2(panel.position.x + padding, panel.position.y + padding + float(kind_fs) + 8.0 * s + float(title_fs)), _fit(str(content["title"]), title_fs, panel_width - padding * 2.0), title_fs, CREAM)  # Card name.
+	var cursor_y: float = panel.position.y + padding + header_height  # First row top.
+	var value_x: float = panel.position.x + padding + label_width + column_gap  # Value column left.
+	for row: Dictionary in row_layout:  # Paint measured rows.
+		_text(Vector2(panel.position.x + padding, cursor_y + float(value_fs) * 0.88), _fit(str(row["label"]).to_upper(), label_fs, label_width), label_fs, MUTED)  # Field label from unified tooltip builder.
+		var lines: Array[String] = row["lines"] as Array[String]  # Wrapped value lines.
+		for line_index: int in range(lines.size()):  # Draw each wrapped line.
+			_text(Vector2(value_x, cursor_y + float(value_fs) * 0.88 + float(line_index) * line_height), lines[line_index], value_fs, CREAM)  # Field value.
+		cursor_y += float(row["height"]) + row_gap  # Advance row.
 
 
 # Adds a live construction badge and tiny progress strip to a hovered map building card.

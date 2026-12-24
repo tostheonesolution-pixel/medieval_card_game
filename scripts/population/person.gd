@@ -1,9 +1,12 @@
 extends RefCounted  # Persistent individual resident with identity, family, talents, skills, needs, job and home.
 class_name Person  # Global class name for one kingdom person.
 
+const FEMININE_NAMES: Array[String] = ["Mira", "Bryn", "Elara", "Isolde", "Maeve", "Willa", "Freya", "Tessa", "Maren", "Edith", "Sera", "Nessa", "Yvaine", "Petra", "Maud", "Rhea", "Sabine", "Liora", "Nora", "Alina"]  # Given names classified female; remaining authored names male.
+
 var uid: String = ""  # Stable unique identifier across saves.
 var person_name: String = ""  # Unique generated full name.
 var age: int = 18  # Individual age in years.
+var gender: String = "Male"  # Persistent gender shown in human tooltips and profiles.
 var family_id: String = ""  # Empty when the person arrived alone; shared identifier for relatives.
 var family_name: String = ""  # Surname shared by a family.
 var arrived_with_family: int = 0  # Integer one when the original arrival included family.
@@ -22,6 +25,9 @@ func _init(data: Dictionary = {}) -> void:  # Hydrate a resident from plain data
 	uid = str(data.get("uid", ""))  # Read stable identifier.
 	person_name = str(data.get("name", ""))  # Read unique full name.
 	age = maxi(1, int(data.get("age", 18)))  # Read age safely.
+	gender = str(data.get("gender", ""))  # Restore saved gender when available.
+	if gender.is_empty():  # Legacy saves predate stored gender.
+		gender = gender_for_name(person_name)  # Infer stable gender from authored given name.
 	family_id = str(data.get("family_id", ""))  # Read family id.
 	family_name = str(data.get("family_name", ""))  # Read surname.
 	arrived_with_family = int(data.get("arrived_with_family", 0))  # Read arrival type.
@@ -39,7 +45,13 @@ func _init(data: Dictionary = {}) -> void:  # Hydrate a resident from plain data
 
 # Serializes every persistent personal field for the game save system.
 func to_save_data() -> Dictionary:  # Export one resident.
-	return {"uid": uid, "name": person_name, "age": age, "family_id": family_id, "family_name": family_name, "arrived_with_family": arrived_with_family, "family_size": family_size, "passion": passion, "talent": talent, "skills": skills.duplicate(), "job": job, "housing_id": housing_id, "energy": energy, "hunger": hunger}  # Plain JSON-compatible dictionary.
+	return {"uid": uid, "name": person_name, "age": age, "gender": gender, "family_id": family_id, "family_name": family_name, "arrived_with_family": arrived_with_family, "family_size": family_size, "passion": passion, "talent": talent, "skills": skills.duplicate(), "job": job, "housing_id": housing_id, "energy": energy, "hunger": hunger}  # Plain JSON-compatible dictionary.
+
+
+# Infers a stable gender for generated and legacy residents from the authored given name.
+static func gender_for_name(full_name: String) -> String:  # Legacy-compatible classification.
+	var given_name: String = full_name.get_slice(" ", 0)  # First token of generated full name.
+	return "Female" if FEMININE_NAMES.has(given_name) else "Male"  # Known feminine pool otherwise masculine default.
 
 
 # Returns the family status wording shown on cards and in the detail panel.

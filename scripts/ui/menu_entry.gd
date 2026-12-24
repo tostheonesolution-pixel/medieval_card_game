@@ -16,6 +16,7 @@ var detail: String  # Inspection feedback shown when the card is selected.
 var placeable: int  # Integer one when this entry can be placed on the map as an individual card.
 var cost: Dictionary  # O(1) construction or deployment resource requirements for placing this entry.
 var grid_size: Vector2i  # Footprint width and height in map grid cells once placed.
+var tooltip_data: Dictionary  # Type-specific details for compact card tooltips.
 
 
 # Copies one plain data row into a reusable menu entry definition.
@@ -35,3 +36,4 @@ func _init(data: Dictionary) -> void:  # Build an entry independently from UI dr
 	placeable = int(data.get("placeable", 0))  # Read placement availability flag.
 	cost = (data.get("cost", {}) as Dictionary).duplicate()  # Copy deployment cost independently from catalog data.
 	grid_size = Vector2i(data.get("grid_size", Vector2i(2, 2)))  # Read footprint for map card placement.
+	tooltip_data = (data.get("tooltip_data", {}) as Dictionary).duplicate()  # Copy optional metadata for labels, stats and usage.
