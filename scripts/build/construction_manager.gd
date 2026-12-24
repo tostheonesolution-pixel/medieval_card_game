@@ -14,13 +14,13 @@ var menu_catalog: MenuCatalog = null  # Reusable food, people and resource card 
 var bank: BankState = null  # Persistent economy for construction resources.
 var save_store: GameSaveStore = null  # Documents/My Games save backend with test override support.
 var population: PopulationState = null  # Persistent roster of real people with arrivals, skills, jobs and homes.
+var unit_arrivals: UnitArrivalState = null  # Persistent random timer, type and location generator for units.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
 var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
 var placement_active: int = 0  # Integer one while a selected card is awaiting map placement.
 var selected_definition: BuildingDefinition = null  # Definition currently being previewed.
 var selected_entry: MenuEntry = null  # Placeable person, food, or unit card currently being previewed.
-var selected_unit_grant_uid: String = ""  # Specific visitor-provided unit card being deployed; empty for food placement.
 var placement_kind: String = ""  # building or entry while placement is active.
 var rotation: int = 0  # Clockwise quarter turns applied to the preview footprint.
 var preview_grid: Vector2i = Vector2i.ZERO  # Snapped top-left grid coordinate of the preview.
@@ -70,6 +70,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	menu_catalog = MenuCatalog.new()  # Load reusable food, people and resource definitions separately from UI.
 	bank = BankState.new()  # Start with a clean economy before loading saved values.
 	population = PopulationState.new()  # Fresh residents and timed arrivals before loading saved population.
+	unit_arrivals = UnitArrivalState.new()  # Fresh random unit arrival scheduler before loading saved timer.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
 	deployed.clear()  # Clear placed people, food, and units first.
@@ -83,7 +84,6 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
 	selected_entry = null  # Start with no selected non-building item.
-	selected_unit_grant_uid = ""  # No visitor unit selected at startup.
 	placement_kind = ""  # Start outside both placement types.
 	rotation = 0  # Reset preview rotation.
 	preview_valid = 0  # Clear old validity state.
@@ -129,6 +129,7 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 	if _attached == 0:  # Wait until attached to the existing world.
 		return  # Nothing to advance yet.
 	_advance_population(delta)  # People arrive and needs change continuously.
+	_advance_unit_arrivals(delta)  # Units arrive randomly on their own schedule and map locations.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
 	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null:  # Update active preview target.
 		update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
@@ -188,6 +189,38 @@ func _advance_population(delta: float) -> void:  # Real-time population driver.
 		save_state()  # Persist residents and all shared game state.
 
 
+# Advances the random unit scheduler, then places every arriving unit on random valid terrain.
+func _advance_unit_arrivals(delta: float) -> void:  # Independent random unit arrival driver.
+	if unit_arrivals == null or delta <= 0.0 or menu_catalog == null:  # Guard detached or zero-time tick.
+		return  # Nothing to advance.
+	var arriving_types: Array[String] = unit_arrivals.advance(delta)  # Random unit types due this tick.
+	var spawned_names: Array[String] = []  # Names of units successfully positioned on the map.
+	for unit_id: String in arriving_types:  # Spawn each randomly selected unit independently.
+		var template: MenuEntry = menu_catalog.get_by_id(unit_id)  # Resolve unit icon, name and footprint.
+		if template == null or template.menu_id != "units":  # Ignore unknown future template.
+			continue  # Keep processing valid arrivals.
+		var chosen_site: Vector2i = _random_unit_site(template.grid_size)  # Pick random valid unoccupied terrain.
+		if chosen_site.x < 0:  # Map could not fit this arrival.
+			continue  # Skip without adding anything to a menu.
+		var entity: PlacedEntity = PlacedEntity.new({"uid": _make_entity_uid(), "entry_id": unit_id, "category": "units", "grid_x": chosen_site.x, "grid_y": chosen_site.y})  # Persistent random unit card on map.
+		_commit_entity(entity)  # Register unit world card and occupied cells.
+		spawned_names.append(template.display_name)  # Record readable arrival.
+	if spawned_names.is_empty():  # No unit placed this tick.
+		return  # Avoid empty save or redraw.
+	status_message = "A wandering %s has arrived in the kingdom." % spawned_names[spawned_names.size() - 1]  # Announce the random unit arrival.
+	save_state()  # Persist scheduler state and spawned unit cards.
+	_refresh_visuals()  # Draw new unit card(s) on the independent map.
+
+
+# Finds a random valid and unoccupied map site for an arriving unit footprint.
+func _random_unit_site(cells: Vector2i) -> Vector2i:  # Rejection sampling respects bounds, terrain and overlapping cards.
+	for attempt: int in range(180):  # Plenty of attempts on the mostly open island.
+		var candidate: Vector2i = unit_arrivals.random_grid_position(cells)  # Random grid coordinates generated from persisted RNG.
+		if evaluate_site_cells(cells, candidate.x, candidate.y) == "":  # Reuse actual terrain and occupancy validation.
+			return candidate  # Legal random location.
+	return Vector2i(-999, -999)  # No valid location found this tick.
+
+
 # Handles placement confirmation, cancellation and rotation from the world-space input bridge inside the game viewport.
 func handle_placement_input(event: InputEvent) -> void:  # Receive map input forwarded by BuildingPlacementLayer.
 	if _attached == 0 or placement_active == 0:  # Ignore world build actions outside placement mode.
@@ -235,7 +268,6 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 		return 0  # Selection denied.
 	selected_definition = definition  # Store selected definition.
 	selected_entry = null  # Building placement never mixes with entry state.
-	selected_unit_grant_uid = ""  # Buildings are not visitor unit deployments.
 	placement_kind = "building"  # Select building placement path.
 	placement_active = 1  # Enter placement mode.
 	rotation = 0  # Start in authored orientation.
@@ -246,7 +278,7 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 	return 1  # Selection succeeded.
 
 
-# Selects an affordable placeable person, food item, or unit and enters card placement mode.
+# Selects an affordable placeable food card and enters card placement mode.
 func select_entry(id: String) -> int:  # Begin placing a non-building catalog card.
 	if _attached == 0:  # Reject before world attachment.
 		return 0  # No selection occurred.
@@ -259,7 +291,6 @@ func select_entry(id: String) -> int:  # Begin placing a non-building catalog ca
 		return 0  # Selection denied.
 	selected_entry = entry  # Store chosen person, food, or unit definition.
 	selected_definition = null  # No building is selected.
-	selected_unit_grant_uid = ""  # Catalog entries use normal placement, not visitor inventory.
 	placement_kind = "entry"  # Select entry placement path.
 	placement_active = 1  # Enter map placement mode.
 	rotation = 0  # Card tokens keep authored orientation.
@@ -268,33 +299,6 @@ func select_entry(id: String) -> int:  # Begin placing a non-building catalog ca
 	update_preview_at_world(camera.get_global_mouse_position())  # Immediately preview under the mouse.
 	_refresh_visuals()  # Show grid and translucent card ghost.
 	return 1  # Selection succeeded.
-
-
-# Selects a free, visitor-gifted unit card from the Units menu.
-func select_unit_grant(grant_uid: String) -> int:  # Deploy only units brought by visiting people.
-	if _attached == 0 or population == null:  # Wait for live attached save.
-		return 0  # Deployment unavailable.
-	var grant: Dictionary = {}  # Matching visitor gift.
-	for candidate: Variant in population.visitor_units:  # Search unspent visitor cards.
-		if str((candidate as Dictionary).get("uid", "")) == grant_uid:  # Stable gift identity.
-			grant = candidate as Dictionary  # Keep record.
-			break  # Found.
-	if grant.is_empty():  # Already deployed or unknown gift.
-		return 0  # Units cannot be purchased or conjured.
-	var entry: MenuEntry = menu_catalog.get_by_id(str(grant.get("unit_id", "")))  # Resolve reusable unit art and data.
-	if entry == null or entry.menu_id != "units":  # Validate visitor gift template.
-		return 0  # Invalid gift.
-	selected_entry = entry  # Store unit template for rendering and placement.
-	selected_definition = null  # Not a building.
-	selected_unit_grant_uid = grant_uid  # Remember which free visitor card to consume on success.
-	placement_kind = "entry"  # Use non-building placement path.
-	placement_active = 1  # Enter placement mode.
-	rotation = 0  # Unit card keeps fixed orientation.
-	status_message = "%s from visitor %s is ready to deploy." % [entry.display_name, str(grant.get("visitor_name", "a visitor"))]  # Explain source and zero purchase.
-	preview_grid = Vector2i.ZERO  # Reset preview before cursor update.
-	update_preview_at_world(camera.get_global_mouse_position())  # Preview near pointer.
-	_refresh_visuals()  # Show grid and unit card ghost.
-	return 1  # Visitor unit selected.
 
 
 # Returns the active footprint in grid cells for either placement type.
@@ -311,7 +315,6 @@ func cancel_placement() -> void:  # Right-click or Escape cancellation path.
 	placement_active = 0  # Leave placement mode.
 	selected_definition = null  # Deselect current building.
 	selected_entry = null  # Deselect current entry card.
-	selected_unit_grant_uid = ""  # Cancelling keeps the visitor unit available in Units menu.
 	placement_kind = ""  # Clear placement type.
 	preview_valid = 0  # Clear validity flag.
 	preview_reason = ""  # Clear reason text.
@@ -448,7 +451,6 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 # Confirms a placeable person, food, or unit card and persists it on the independent map.
 func _confirm_entry_placement() -> int:  # Place one non-building card.
 	var entry: MenuEntry = selected_entry  # Keep entry during state transition.
-	var visitor_grant_uid: String = selected_unit_grant_uid  # Remember whether this deployment uses a visiting person's gift.
 	var verdict: Dictionary = evaluate_entry_placement(entry, preview_grid.x, preview_grid.y)  # Revalidate site and resources at click time.
 	if int(verdict["valid"]) == 0:  # Reject invalid card placement.
 		status_message = "Cannot place: %s" % str(verdict["reason"])  # Explain failure.
@@ -458,15 +460,10 @@ func _confirm_entry_placement() -> int:  # Place one non-building card.
 		return 0  # Do not spend resources.
 	var entity: PlacedEntity = PlacedEntity.new({"uid": _make_entity_uid(), "entry_id": entry.id, "category": entry.menu_id, "grid_x": preview_grid.x, "grid_y": preview_grid.y})  # Create persistent card record.
 	_commit_entity(entity)  # Occupy its cells and register the visible card.
-	if not visitor_grant_uid.is_empty():  # Visitor-provided unit deployment is always free.
-		population.consume_visitor_unit(visitor_grant_uid)  # Spend only the visitor-gifted unit card.
-		status_message = "Deployed %s from a visitor's gift" % entry.display_name  # Positive zero-cost unit feedback.
-	else:  # Food items still use their ordinary resource costs.
-		bank.deduct(entry.cost)  # Spend deployment resources only after successful placement.
-		status_message = "Placed %s" % entry.display_name  # Positive placement feedback.
+	bank.deduct(entry.cost)  # Spend food deployment resources only after successful player placement.
+	status_message = "Placed %s" % entry.display_name  # Positive placement feedback.
 	placement_active = 0  # Leave placement mode after one placement.
 	selected_entry = null  # Clear selected entry.
-	selected_unit_grant_uid = ""  # Clear consumed visitor gift selection.
 	placement_kind = ""  # Return to idle placement type.
 	preview_valid = 0  # Clear preview validity.
 	preview_reason = ""  # Clear preview reason.
@@ -524,7 +521,7 @@ func save_state() -> int:  # Save every construction change immediately.
 	var entity_rows: Array = []  # JSON array of placed people, food, and unit cards.
 	for item: Variant in deployed.values():  # Preserve deployed individual cards.
 		entity_rows.append((item as PlacedEntity).to_save_data())  # Append serializable entity data.
-	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows, "population": population.save_data() if population != null else {}})  # Persist economy, buildings, deployed cards and real residents atomically.
+	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows, "population": population.save_data() if population != null else {}, "unit_arrivals": unit_arrivals.save_data() if unit_arrivals != null else {}})  # Persist economy, buildings, deployed cards, residents and random unit scheduling atomically.
 	if saved == 0:  # Surface persistence failure without discarding the placed building.
 		status_message = "Warning: save file could not be written"  # Tell the player.
 	return saved  # Return persistence result.
@@ -537,6 +534,7 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 		return  # No saved buildings to restore.
 	bank.apply_save_data(data.get("bank", {}) as Dictionary)  # Restore economy first.
 	population.load_data(data.get("population", {}) as Dictionary)  # Restore residents, skills, assignments and arrivals.
+	unit_arrivals.load_data(data.get("unit_arrivals", {}) as Dictionary)  # Restore random unit timer, RNG and lifetime count.
 	_last_population_event_serial = population.event_serial  # Do not replay already-announced arrivals on reload.
 	var rows: Array = data.get("buildings", []) as Array  # Read placed building array.
 	for entry: Variant in rows:  # Restore each saved building independently.
@@ -554,7 +552,7 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 			continue  # Keep loading remaining cards.
 		var entity: PlacedEntity = PlacedEntity.new(raw as Dictionary)  # Build persistent card record.
 		var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve its data-driven definition.
-		if entry == null or evaluate_site_cells(entry.grid_size, entity.grid_x, entity.grid_y) != "":  # Skip unknown entries or now-invalid locations; deployed visitor units remain valid templates.
+		if entry == null or evaluate_site_cells(entry.grid_size, entity.grid_x, entity.grid_y) != "":  # Skip unknown entries or now-invalid locations; random units remain valid templates.
 			continue  # Preserve valid placed cards only.
 		_commit_entity(entity)  # Restore individual map card and occupied cells.
 
@@ -567,13 +565,13 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	placement_active = 0  # Cancel any active placement.
 	selected_definition = null  # Clear selection.
 	selected_entry = null  # Clear entry selection.
-	selected_unit_grant_uid = ""  # Clear visitor unit selection.
 	placement_kind = ""  # Clear placement type.
 	bank.reset_starting()  # Clear old economy before restoring.
 	_next_uid = 1  # Reset id allocator before restore.
 	_next_entity_uid = 1  # Reset entity id allocator.
 	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
 	population = PopulationState.new()  # Clear old residents before restoring saved population.
+	unit_arrivals = UnitArrivalState.new()  # Clear old random unit scheduler before loading.
 	_population_ui_accumulator = 0.0  # Reset need-bar repaint timer.
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
 	_last_population_event_serial = 0  # Reset arrival notice tracking.
@@ -596,7 +594,7 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "selected_unit_grant_uid": selected_unit_grant_uid, "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "available_units_count": population.visitor_units.size() if population != null else 0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
 
 
 # Returns how many placed buildings are still actively under construction.
@@ -706,4 +704,4 @@ func get_population_snapshot() -> Dictionary:  # Live inspection helper; never u
 	var rows: Array = []  # Serialized people.
 	for person: Person in population.get_people():  # Arrival order.
 		rows.append({"uid": person.uid, "name": person.person_name, "age": person.age, "family": person.get_family_status(), "job": person.job, "housing": person.housing_id, "talent": person.talent, "passion": person.passion, "energy": person.energy, "hunger": person.hunger})  # Plain values for HUD driving.
-	return {"count": population.people.size(), "next_arrival_in": population.time_until_next_arrival, "event_serial": population.event_serial, "last_event": population.last_event, "people": rows, "visitor_units": population.visitor_units.duplicate()}  # Snapshot includes free visitor unit inventory.
+	return {"count": population.people.size(), "next_arrival_in": population.time_until_next_arrival, "event_serial": population.event_serial, "last_event": population.last_event, "people": rows}  # Snapshot of persistent residents only.

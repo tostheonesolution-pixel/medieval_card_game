@@ -55,15 +55,6 @@ func _entry_ids() -> Array[String]:  # Inspect card contents.
 	return ids  # Return ids.
 
 
-# Returns visible visitor-gifted unit template ids in layout order.
-func _unit_ids() -> Array[String]:  # Inspect free unit card contents.
-	var ids: Array[String] = []  # Result list.
-	for card: Dictionary in _hud._layout()["cards"] as Array:  # Walk visible cards.
-		if card.has("unit"):  # Visitor-gift card.
-			ids.append(str((card["unit"] as Dictionary)["unit_id"]))  # Collect unit template id.
-	return ids  # Return unit ids.
-
-
 # Finds a legal site for the currently selected entry card near the island center.
 func _find_entry_site() -> Vector2i:  # Scan existing map with production validation.
 	var entry: MenuEntry = _manager.selected_entry  # Selected placeable entry.
@@ -94,7 +85,7 @@ func _select_and_place_first_card() -> int:  # Exercise menu selection and map p
 		return 0  # Failure.
 	if _manager.confirm_placement() != 1:  # Place the card.
 		return 0  # Failure.
-	if int(_manager.bank.resources["gold"]) != before - int(entry.cost.get("gold", 0)):  # Check deduction, which is zero for visitor units.
+	if int(_manager.bank.resources["gold"]) != before - int(entry.cost.get("gold", 0)):  # Check the food card's gold deduction.
 		return 0  # Failure.
 	return 1  # Selected and placed successfully.
 
@@ -135,7 +126,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for tab: Variant in tabs:  # Validate four categories.
 		tab_labels.append(str(BuildingHud.BUILD_CATEGORIES[tab_labels.size()]["label"]))  # Expected authored labels in order.
 		_check(_inside(tab as Rect2, panel) == 1, "category tab remains inside normal Build Menu panel")  # Layout.
-	_check(int(tabs.size() == 4 and tab_labels == ["Buildings", "People", "Food", "Units"]), "Build Menu contains Buildings, People, Food, and Units categories")  # Exact categories.
+	_check(int(tabs.size() == 3 and tab_labels == ["Buildings", "People", "Food"]), "Build Menu contains Buildings, People, and Food categories but no Units category")  # Exact categories.
 	var buildings: Array = build_layout["cards"] as Array  # Visible building cards.
 	_check(int(buildings.size() > 0 and buildings[0].has("definition")), "Buildings category contains individual building cards")  # Building card type.
 	for card: Variant in buildings:  # Validate building card fields and bounds.
@@ -175,29 +166,17 @@ func _run_all() -> void:  # Full regression using real generated map.
 		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Food data.
 		_check(int(info.menu_id == "food" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "food card has its own icon, name, details, cost and Place action: " + info.id)  # Food card.
 	_check(int(_select_and_place_first_card() == 1), "selecting a food card enters placement and confirms as an individual map card")  # Place Grain.
-	_hud._input(_key(KEY_U))  # Open Units category directly.
-	var available_units_before: int = _manager.population.visitor_units.size()  # Count visitor gifts waiting.
-	_check(int(_hud.menu_open == 1 and _hud.build_category == "units" and available_units_before > 0 and _unit_ids().size() == available_units_before and _unit_ids()[0] == "spearman"), "Units category displays only unit cards brought by visiting people")  # Gift inventory.
-	for card: Variant in _hud._layout()["cards"] as Array:  # Unit card contract.
-		var grant: Dictionary = (card as Dictionary)["unit"] as Dictionary  # Visitor gift data.
-		var info: MenuEntry = _manager.menu_catalog.get_by_id(str(grant["unit_id"]))  # Unit template data.
-		_check(int(info.menu_id == "units" and info.placeable == 0 and info.cost.is_empty() and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Deploy" and not str(grant["visitor_name"]).is_empty()), "unit card has its own icon, visitor source and free Deploy action with no purchase cost: " + info.id)  # Unit card.
-	var gold_before_unit: int = int(_manager.bank.resources["gold"])  # Remember treasury before free deployment.
-	var grants_before_deploy: int = _manager.population.visitor_units.size()  # Remember gift count.
-	_check(int(_manager.select_entry("spearman") == 0 and _manager.placement_active == 0), "unit templates cannot be selected directly from the catalog as purchases")  # Buying path blocked.
-	_check(int(_select_and_place_first_card() == 1), "selecting a visitor unit card enters placement and confirms as an individual map card")  # Deploy Spearman.
-	_check(int(int(_manager.bank.resources["gold"]) == gold_before_unit and _manager.population.visitor_units.size() == grants_before_deploy - 1 and _manager.selected_unit_grant_uid.is_empty()), "deploying a visitor unit consumes its gift card and deducts no resources")  # Free visitor unit.
-	_check(int(_manager.deployed.size() == 2 and _manager.occupancy.size() == 8 and _manager.placed.size() == 0), "food and unit cards persist on the independent map while real people remain roster residents")  # Deployed cards.
+	_check(int(_manager.deployed.size() == 1 and _manager.occupancy.size() == 4 and _manager.placed.size() == 0), "food card persists on the independent map while real people remain roster residents")  # Deployed cards.
 	var categories_present: Dictionary = {}  # Check each placed category.
 	for item: Variant in _manager.deployed.values():  # Inspect placed entity records.
 		categories_present[(item as PlacedEntity).category] = 1  # Mark category.
-	_check(int(categories_present.has("food") and categories_present.has("units")), "placed map cards preserve their distinct food and unit kinds")  # Types.
+	_check(int(categories_present.has("food") and not categories_present.has("units")), "player-deployed map cards contain food but no purchasable unit cards")  # Types.
 	var saved_resources: Dictionary = _manager.bank.resources.duplicate()  # Snapshot bank.
 	_manager.reload_from_disk()  # Reload from saved JSON.
-	_check(int(_manager.deployed.size() == 2 and _manager.occupancy.size() == 8 and _manager.population.people.size() == _manager.population.order.size() and _manager.population.people.size() > 0), "saved food and unit cards reload alongside persistent residents")  # Persistence.
+	_check(int(_manager.deployed.size() == 1 and _manager.occupancy.size() == 4 and _manager.population.people.size() == _manager.population.order.size() and _manager.population.people.size() > 0), "saved food card reloads alongside persistent residents")  # Persistence.
 	_check(int(int(_manager.bank.resources["gold"]) == int(saved_resources["gold"]) and int(_manager.bank.resources["food"]) == int(saved_resources["food"]) and int(_manager.bank.resources["wood"]) == int(saved_resources["wood"])), "deployment costs persist accurately across reload")  # Economy.
 	var saved_json: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(save_path)) as Dictionary  # Inspect saved document.
-	_check(int((saved_json.get("placed_entries", []) as Array).size() == 2 and not (saved_json.get("population", {}) as Dictionary).is_empty()), "save file stores placed non-building cards and population separately")  # Save format.
+	_check(int((saved_json.get("placed_entries", []) as Array).size() == 1 and not (saved_json.get("population", {}) as Dictionary).is_empty() and (saved_json.get("unit_arrivals", {}) as Dictionary).has("time_until_next_unit")), "save file stores food placement, population, and the independent random unit schedule")  # Save format.
 	_hud._input(_key(KEY_E))  # Open separate Resources menu.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "resources" and _entry_ids() == ["gold", "wood", "stone", "food_stock"]), "Resources remains a separate menu with individual resource cards")  # Resources menu.
 	_hud._input(_key(KEY_ESCAPE))  # Close.

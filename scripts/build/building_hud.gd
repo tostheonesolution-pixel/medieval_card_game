@@ -1,7 +1,7 @@
 extends Control  # Custom-drawn responsive building cards, category browser, resource bar and placement hints.
 class_name BuildingHud  # Global class name for the construction interface.
 
-const BUILD_CATEGORIES: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "food", "label": "Food", "shortcut": KEY_F}, {"id": "units", "label": "Units", "shortcut": KEY_U}]  # Categories inside the normal Build Menu panel.
+const BUILD_CATEGORIES: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "food", "label": "Food", "shortcut": KEY_F}]  # Build Menu categories; random units are not sold or listed here.
 const MENUS: Array[Dictionary] = [{"id": "buildmenu", "label": "Build Menu", "shortcut": KEY_B}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}]  # Top-level navigation is only the Build Menu and Resources.
 const CARD_HEIGHT: float = 236.0  # Base card height in interface scale units.
 var FONT: Font = ThemeDB.fallback_font  # Default Godot font used for all custom-drawn text.
@@ -17,7 +17,7 @@ const RESOURCE_COLORS: Dictionary = {"gold": Color("e2b64f"), "wood": Color("bd8
 
 var menu_open: int = 0  # Integer one while one of the separate navigation menus is open.
 var active_menu: String = "buildmenu"  # Top-level menu id: buildmenu or resources.
-var build_category: String = "buildings"  # Active Build Menu category: buildings, people, food, or units.
+var build_category: String = "buildings"  # Active Build Menu category: buildings, people, or food.
 var selected_entry_id: String = ""  # Last inspected food, person or resource card.
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
@@ -210,15 +210,6 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 				selected_person_id = (card["person"] as Person).uid  # Clicking a person opens that person's details.
 				selected_entry_id = ""  # Clear static card selection.
 				queue_redraw()  # Paint detailed information panel.
-			elif card.has("unit"):  # Visitor-gifted unit card deploys for free.
-				selected_person_id = ""  # Close resident details.
-				selected_entry_id = ""  # Clear static card selection.
-				var unit_grant: Dictionary = card["unit"] as Dictionary  # Selected visitor gift.
-				var unit_chosen: int = _manager.select_unit_grant(str(unit_grant["uid"]))  # Select available visitor unit.
-				if unit_chosen == 1:  # Valid visitor gift enters placement.
-					close_menu()  # Expose map for zero-cost deployment.
-				else:  # Gift already spent or invalid.
-					queue_redraw()  # Refresh feedback.
 			else:  # Individual food or resource card.
 				selected_person_id = ""  # Close resident detail for non-person cards.
 				var menu_entry: MenuEntry = card["entry"] as MenuEntry  # Retrieve card entry definition.
@@ -254,11 +245,11 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var footer_height: float = 34.0 * s  # Feedback line at panel bottom.
 	var inner: float = 16.0 * s  # Panel horizontal padding.
 	var tab_gap: float = 6.0 * s  # Gap between category buttons.
-	var tab_width: float = (panel_width - inner * 2.0 - tab_gap * 3.0) / 4.0  # Width of one of four Build Menu categories.
+	var tab_width: float = (panel_width - inner * 2.0 - tab_gap * float(BUILD_CATEGORIES.size() - 1)) / float(BUILD_CATEGORIES.size())  # Width of one Build Menu category.
 	var tab_height: float = 48.0 * s  # Single-row category button height.
 	var tabs: Array[Rect2] = []  # Category hit rectangles inside the ordinary Build Menu panel.
 	if active_menu == "buildmenu" and panel.size.y >= header_height + tabs_height + CARD_HEIGHT * s + footer_height:  # Only when enough height remains for cards.
-		for tab_index: int in range(4):  # Buildings, People, Food, Units.
+		for tab_index: int in range(BUILD_CATEGORIES.size()):  # Buildings, People and Food only.
 			tabs.append(Rect2(panel_x + inner + float(tab_index) * (tab_width + tab_gap), panel_y + header_height, tab_width, tab_height))  # Store tab rectangle.
 	var content: Rect2 = Rect2(panel_x + inner, panel_y + header_height + tabs_height + 6.0 * s, panel_width - inner * 2.0, maxf(1.0, panel.size.y - header_height - tabs_height - footer_height - 10.0 * s))  # Scrollable card area inside the menu.
 	var columns: int = 2 if content.size.x >= 260.0 * s else 1  # Two card columns when width permits.
@@ -270,7 +261,6 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var definitions: Array[BuildingDefinition] = []  # Building card records when Buildings is active.
 	var entries: Array[MenuEntry] = []  # Food, units or resource records for other menus.
 	var people: Array[Person] = []  # Live generated residents when People category is active.
-	var units: Array[Dictionary] = []  # Visitor-gifted unit cards when Units category is active.
 	var item_count: int = 0  # Total records in active menu.
 	if active_menu == "buildmenu" and build_category == "buildings":  # All building definitions appear in Buildings category.
 		definitions = _manager.catalog.get_all()  # Ordered building catalog.
@@ -278,9 +268,6 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	elif active_menu == "buildmenu" and build_category == "people":  # Real kingdom residents replace static sample people.
 		people = _manager.population.get_people() if _manager.population != null else []  # Arrival-ordered residents.
 		item_count = people.size()  # Count individual people cards.
-	elif active_menu == "buildmenu" and build_category == "units":  # Units are only visitor gifts, never shop items.
-		units = _manager.population.visitor_units if _manager.population != null else []  # Unspent unit cards brought by arriving people.
-		item_count = units.size()  # Count available visitor units.
 	else:  # People, Food, Units and Resources come from their data catalog.
 		entries = _manager.menu_catalog.get_for_menu(build_category if active_menu == "buildmenu" else active_menu)  # Data-driven entries for selected category.
 		item_count = entries.size()  # Count informational cards.
@@ -300,8 +287,6 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 				cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair layout with building data.
 			elif active_menu == "buildmenu" and build_category == "people":  # Real resident card record.
 				cards.append({"rect": rect, "person": people[card_index]})  # Pair layout with unique person.
-			elif active_menu == "buildmenu" and build_category == "units":  # Visitor unit gift card record.
-				cards.append({"rect": rect, "unit": units[card_index]})  # Pair layout with gift and visitor source.
 			else:  # Entry card record includes its MenuEntry.
 				cards.append({"rect": rect, "entry": entries[card_index]})  # Pair layout with entry data.
 	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
@@ -454,8 +439,6 @@ func _draw_preview_card(source: Dictionary, rect: Rect2, scale_value: float) -> 
 		_draw_entry_card({"rect": rect, "entry": source["entry"] as MenuEntry}, scale_value)  # Enlarged entry card with details.
 	elif source.has("person"):  # Live resident card data.
 		_draw_person_card({"rect": rect, "person": source["person"] as Person}, scale_value)  # Enlarged resident card with name, family and talents.
-	elif source.has("unit"):  # Visitor-gifted unit card data.
-		_draw_unit_card({"rect": rect, "unit": source["unit"] as Dictionary}, scale_value)  # Enlarged free visitor unit card.
 
 
 # Adds a live construction badge and tiny progress strip to a hovered map building card.
@@ -497,16 +480,8 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 			_draw_card(entry, s)  # One individual building card.
 		elif entry.has("person"):  # People menu shows one card per real generated resident.
 			_draw_person_card(entry, s)  # Individual person card with dynamic name, age and skills.
-		elif entry.has("unit"):  # Units menu only shows visitor-gifted cards.
-			_draw_unit_card(entry, s)  # Free unit card with visitor source and Deploy action.
 		else:  # Other menus show individual food, people or resource cards.
 			_draw_entry_card(entry, s)  # One individual information card.
-	if cards.is_empty() and active_menu == "buildmenu" and build_category == "units":  # Clear empty state before first visitor brings a unit.
-		var empty_y: float = (layout["content"] as Rect2).position.y + minf((layout["content"] as Rect2).size.y * 0.3, 150.0 * s)  # Centered message area.
-		var empty_title_fs: int = maxi(11, int(round(24.0 * s)))  # Empty inventory heading size.
-		var empty_body_fs: int = maxi(8, int(round(15.0 * s)))  # Empty inventory explanation size.
-		_text_centered(Rect2(panel.position.x + inner, empty_y - 22.0 * s, panel.size.x - inner * 2.0, 40.0 * s), _fit("No visitor units yet", empty_title_fs, panel.size.x - inner * 2.0), empty_title_fs, CREAM)  # Empty inventory heading.
-		_text_centered(Rect2(panel.position.x + inner, empty_y + 18.0 * s, panel.size.x - inner * 2.0, 34.0 * s), _fit("Units arrive as gifts from visiting people. They cannot be bought.", empty_body_fs, panel.size.x - inner * 2.0), empty_body_fs, MUTED)  # Explain visitor-only acquisition.
 	var footer_y: float = panel.end.y - 14.0 * s  # Status line inside panel bottom.
 	if not _manager.status_message.is_empty():  # Feedback for locked/unaffordable clicks or save issues.
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _fit(_manager.status_message, maxi(8, int(round(15.0 * s))), panel.size.x - inner * 2.0), maxi(8, int(round(15.0 * s))), GOLD)  # Show latest message.
@@ -592,36 +567,6 @@ func _draw_entry_card(entry: Dictionary, s: float) -> void:  # Paint one non-bui
 	else:  # Resource cards show live stock and Inspect action.
 		_text(Vector2(text_x, rect.end.y - 15.0 * s), _fit(_entry_status(info), footer_fs, text_width * 0.67), footer_fs, value_color)  # Live stock or status.
 		_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 15.0 * s, info.action_label + "  >", footer_fs, MUTED)  # Inspection action caption.
-
-
-# Draws one free unit card gifted by a visiting person in the Units category.
-func _draw_unit_card(entry: Dictionary, s: float) -> void:  # Visitor-gifted units are never shop goods.
-	var grant: Dictionary = entry["unit"] as Dictionary  # Available visitor gift.
-	var template: MenuEntry = _manager.menu_catalog.get_by_id(str(grant.get("unit_id", "")))  # Unit art, name and description.
-	var rect: Rect2 = entry["rect"] as Rect2  # Card rectangle.
-	if template == null:  # Ignore unknown future gift.
-		return  # Nothing to draw.
-	var visitor_name: String = str(grant.get("visitor_name", "a visitor"))  # Person whose visit brought this unit.
-	var hover: int = int(rect.has_point(_mouse_pos))  # Pointer hover feedback.
-	var border: Color = GOLD if hover == 1 else Color("78926a")  # Visitor gifts highlight warm gold.
-	var fill: Color = Color("37402e") if hover == 1 else Color("2a3127")  # Soft field-green card face.
-	_box(rect, fill, border, (2.2 if hover == 1 else 1.4) * s, 9.0 * s)  # Unit card frame.
-	var pad: float = 10.0 * s  # Card padding.
-	var icon_rect: Rect2 = Rect2(rect.position.x + pad, rect.position.y + pad, rect.size.x - pad * 2.0, 92.0 * s)  # Unit art area.
-	_box(icon_rect, Color("1d2521"), Color(0.72, 0.86, 0.58, 0.22), 1.0 * s, 6.0 * s)  # Art backdrop.
-	MenuArt.draw_icon(self, icon_rect.get_center(), minf(icon_rect.size.y * 0.82, icon_rect.size.x * 0.34), template.icon, template.tint, 1.0)  # Unit portrait and gear.
-	var text_x: float = rect.position.x + pad + 2.0 * s  # Left text edge.
-	var text_width: float = rect.size.x - pad * 2.0 - 4.0 * s  # Available width.
-	var name_fs: int = maxi(10, int(round(23.0 * s)))  # Unit name size.
-	_text(Vector2(text_x, icon_rect.end.y + 24.0 * s), _fit(template.display_name, name_fs, text_width), name_fs, CREAM)  # Visitor unit name.
-	var body_fs: int = maxi(8, int(round(14.5 * s)))  # Details size.
-	_text(Vector2(text_x, icon_rect.end.y + 45.0 * s), _fit("Visited by " + visitor_name, body_fs, text_width), body_fs, Color("e5d3aa"))  # Explicit visiting person credit.
-	_text(Vector2(text_x, icon_rect.end.y + 62.0 * s), _fit(template.description, body_fs, text_width), body_fs, MUTED)  # Unit description.
-	var divider_y: float = rect.end.y - 55.0 * s  # Divider above footer.
-	draw_line(Vector2(text_x, divider_y), Vector2(rect.end.x - pad - 2.0 * s, divider_y), Color(1.0, 0.9, 0.75, 0.12), maxf(1.0, s))  # Footer line.
-	var footer_fs: int = maxi(8, int(round(15.0 * s)))  # Footer text size.
-	_text(Vector2(text_x, rect.end.y - 15.0 * s), _fit("Visitor gift • No cost", footer_fs, text_width * 0.67), footer_fs, GREEN)  # No purchase is possible or needed.
-	_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 15.0 * s, template.action_label + "  >", footer_fs, GOLD)  # Deploy action caption.
 
 
 # Draws one live population resident card with unique portrait, name, age, family, talent and job.
@@ -959,8 +904,6 @@ func _menu_hint() -> String:  # Helpful navigation instruction without affecting
 		return "Select an available building card to place it on the map."  # Explain building placement.
 	if build_category == "people":  # Population roster guidance.
 		return "New people arrive over time. Click a person card to inspect and assign work or housing."  # Explain person cards.
-	if build_category == "units":  # Visitor unit inventory guidance.
-		return "Visitor units are free gifts from people who arrive. Choose a unit card to deploy it."  # Explain no-purchase unit rule.
 	return "Select an available food card to place it on the map as a map card."  # Explain food placement.
 
 
