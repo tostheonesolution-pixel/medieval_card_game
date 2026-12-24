@@ -20,6 +20,7 @@ var selected_entry_id: String = ""  # Last inspected food, person or resource ca
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
+var _toolbar_hover_state: int = 0  # Cached top-bar hover state avoids repainting idle map-pointer motion.
 var _world_hover: Dictionary = {}  # Placed map card data currently under the real mouse cursor.
 var _world_hover_key: String = ""  # Stable type and id used to repaint only on hover change.
 var selected_person_id: String = ""  # Resident whose detailed information and assignment controls are open.
@@ -60,11 +61,12 @@ func _process(_delta: float) -> void:  # Poll cards under the cursor because the
 
 # Reports whether the cursor lies over persistent navigation or resource controls.
 func _pointer_over_topbar() -> int:  # Avoid showing a map tooltip beneath top-bar buttons.
-	var layout: Dictionary = _layout()  # Current top-bar rectangles.
-	for item: Variant in layout["nav"] as Array:  # Navigation buttons.
+	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Same HUD scale as full layout.
+	var top_bar: Dictionary = _top_bar_layout(s)  # Compute only compact top-bar rectangles, not roster/card collections.
+	for item: Variant in top_bar["buttons"] as Array:  # Navigation buttons.
 		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Cursor over a navigation button.
 			return 1  # Suppress world hover.
-	for item: Variant in layout["pills"] as Array:  # Resource controls.
+	for item: Variant in top_bar["pills"] as Array:  # Resource controls.
 		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Cursor over a resource pill.
 			return 1  # Suppress world hover.
 	return 0  # Cursor is over the map area.
@@ -95,6 +97,7 @@ func close_menu() -> void:  # Collapse the card browser.
 	selected_person_id = ""  # Close resident detail with its menu.
 	_person_detail_buttons.clear()  # Clear old assignment hit targets.
 	_person_detail_rect = Rect2()  # Clear old detail panel bounds.
+	_toolbar_hover_state = _pointer_over_topbar()  # Retain accurate compact-bar hover after closing.
 	queue_redraw()  # Repaint HUD without panel.
 
 
@@ -104,7 +107,10 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		return  # No HUD to operate.
 	if event is InputEventMouseMotion:  # Track hover for buttons and available cards.
 		_mouse_pos = (event as InputEventMouseMotion).position  # Store viewport-space hover point.
-		queue_redraw()  # Refresh hover styling for navigation buttons and open cards.
+		var toolbar_over: int = _pointer_over_topbar()  # Only top controls need hover on closed map.
+		if menu_open == 1 or toolbar_over == 1 or toolbar_over != _toolbar_hover_state or not _world_hover.is_empty():  # Skip needless HUD repaint while roaming bare map.
+			_toolbar_hover_state = toolbar_over  # Remember compact-bar hover for next pointer movement.
+			queue_redraw()  # Refresh hover styling for navigation buttons and open cards.
 		return  # Motion is never consumed.
 	if event is InputEventKey and event.pressed and not event.echo:  # Keyboard shortcuts.
 		var key: InputEventKey = event as InputEventKey  # Typed key event.

@@ -15,6 +15,7 @@ var bank: BankState = null  # Persistent economy for construction resources.
 var save_store: GameSaveStore = null  # Documents/My Games save backend with test override support.
 var population: PopulationState = null  # Persistent roster of real people with arrivals, skills, jobs and homes.
 var unit_arrivals: UnitArrivalState = null  # Persistent random timer, type and location generator for units.
+var performance: PerformanceGovernor = null  # Runtime-only adaptive quality governor for CPU, RAM and FPS safeguards.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
 var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
@@ -36,6 +37,11 @@ var _next_entity_uid: int = 1  # Monotonic suffix for newly placed non-building 
 var _save_progress_accumulator: float = 0.0  # Seconds since last periodic mid-construction save.
 var _population_ui_accumulator: float = 0.0  # Accumulates real seconds between live need-bar repaints.
 var _population_save_accumulator: float = 0.0  # Accumulates real seconds between population autosaves.
+var _population_sim_accumulator: float = 0.0  # Real elapsed time batched into the next adaptive NPC simulation tick.
+var _animation_accumulator: float = 0.0  # Real seconds accumulated toward the next permitted animation redraw.
+var _preview_accumulator: float = 0.0  # Real seconds accumulated toward the next pointer preview update.
+var _preview_dirty: int = 0  # Integer one when the snapped preview must update again.
+var _last_preview_cursor: Vector2 = Vector2(1.0e20, 1.0e20)  # Last world pointer used to skip stationary redraws.
 var _last_population_event_serial: int = 0  # Tracks arrival notices already announced in HUD.
 var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space mouse target used for rotation refresh.
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
@@ -47,6 +53,18 @@ var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface a
 func _ready() -> void:  # Godot autoload lifecycle callback.
 	if auto_attach_state == 1:  # Only the real game autoload performs automatic scene discovery.
 		call_deferred("_attach_when_scene_ready")  # Wait until the main scene and terrain exist.
+
+
+# Feeds focus state to the governor and persists progress on normal window close.
+func _notification(what: int) -> void:  # Runtime-only power and persistence safeguards.
+	if performance == null:  # Notification may arrive before subsystem creation.
+		return  # Nothing to adjust yet.
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:  # Game window moved to background.
+		performance.window_focused = 0  # Lower animation and simulation cadence without losing elapsed time.
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:  # Player returned to game.
+		performance.window_focused = 1  # Allow governor to restore full quality when load is healthy.
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST and _attached == 1 and save_store != null:  # Normal window close.
+		save_state()  # Preserve latest NPC needs and partial construction progress.
 
 
 # Waits for the existing generated world to finish loading, then installs the construction layer.
@@ -71,6 +89,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	bank = BankState.new()  # Start with a clean economy before loading saved values.
 	population = PopulationState.new()  # Fresh residents and timed arrivals before loading saved population.
 	unit_arrivals = UnitArrivalState.new()  # Fresh random unit arrival scheduler before loading saved timer.
+	performance = PerformanceGovernor.new()  # Fresh runtime-only adaptive quality governor.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
 	deployed.clear()  # Clear placed people, food, and units first.
@@ -80,6 +99,11 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
 	_population_ui_accumulator = 0.0  # Reset live population repaint timer.
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
+	_population_sim_accumulator = 0.0  # Reset adaptive simulation tick accumulation.
+	_animation_accumulator = 0.0  # Reset animation redraw budget.
+	_preview_accumulator = 0.0  # Reset preview update budget.
+	_preview_dirty = 0  # No preview before a card is selected.
+	_last_preview_cursor = Vector2(1.0e20, 1.0e20)  # Reset stationary cursor cache.
 	_last_population_event_serial = population.event_serial  # Avoid replaying old arrival notices.
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
@@ -128,11 +152,26 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 func _process(delta: float) -> void:  # Update every rendered frame.
 	if _attached == 0:  # Wait until attached to the existing world.
 		return  # Nothing to advance yet.
+	if performance == null:  # Safeguard for manually constructed test controllers.
+		performance = PerformanceGovernor.new()  # Always have an adaptive governor.
+	var population_count: int = population.people.size() if population != null else 0  # O(1) resident workload measure.
+	var card_count: int = placed.size() + deployed.size()  # O(1) placed-card workload measure.
+	performance.update(delta, Engine.get_frames_per_second(), population_count, card_count, get_under_construction_count())  # Dynamically adjust cadence without restart.
 	_advance_population(delta)  # People arrive and needs change continuously.
 	_advance_unit_arrivals(delta)  # Units arrive randomly on their own schedule and map locations.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
 	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null:  # Update active preview target.
-		update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
+		var preview_cursor: Vector2 = camera.get_global_mouse_position()  # World point beneath pointer or after camera motion.
+		if not preview_cursor.is_equal_approx(_last_preview_cursor):  # Only moving pointers/cameras can change the target cell.
+			_last_preview_cursor = preview_cursor  # Cache stationary pointer position.
+			_preview_dirty = 1  # Request re-evaluation for the new point.
+			_preview_accumulator = 0.0  # Start animation redraw budget fresh.
+		if _preview_dirty == 1:  # Skip all preview work while pointer and camera are stationary.
+			_preview_accumulator += delta  # Accumulate toward adaptive preview budget.
+			if _preview_accumulator >= performance.get_preview_interval():  # Respect current tier's repaint cadence.
+				_preview_accumulator = 0.0  # Reset preview budget.
+				_preview_dirty = 0  # Mark current pointer/camera state rendered.
+				update_preview_at_world(preview_cursor)  # Follow the mouse cursor over the existing map.
 
 
 # Advances every under-construction building and saves progress periodically and on completion.
@@ -162,29 +201,40 @@ func _advance_construction(delta: float) -> void:  # Real-time construction stag
 	if _save_progress_accumulator >= 1.0 or not completed_names.is_empty():  # Persist periodically and exactly at completion.
 		_save_progress_accumulator = 0.0  # Reset autosave timer.
 		save_state()  # Keep mid-construction progress and completion durable.
-	_refresh_visuals()  # Repaint stages, scaffolding, progress bars and hover previews.
+	_animation_accumulator += delta  # Accumulate elapsed animation time.
+	if not completed_names.is_empty() or _animation_accumulator >= performance.get_animation_interval():  # Respect adaptive animation cadence.
+		_animation_accumulator = 0.0  # Reset animation repaint budget.
+		if _layer != null:  # Guard missing renderer.
+			_layer.queue_redraw()  # Repaint stages, scaffolding and progress bars without forcing a HUD rebuild.
+		_refresh_hud_only()  # Keep hovered construction details updated at the same cadence.
 
 
 # Advances population arrival timing and needs, announcing new arrivals and persisting changes.
 func _advance_population(delta: float) -> void:  # Real-time population driver.
 	if population == null or delta <= 0.0:  # Guard detached or zero-time tick.
 		return  # Nothing to advance.
-	var changed: int = population.advance(delta)  # Advance arrivals and individual energy/hunger.
+	_population_sim_accumulator += delta  # Batch tiny frame deltas into allocation-free NPC ticks.
+	var simulation_step: float = performance.get_population_tick_interval()  # Current adaptive tick cadence.
+	if _population_sim_accumulator < simulation_step:  # Wait until enough real time accumulated.
+		return  # No full NPC pass every rendered frame at lower quality tiers.
+	var elapsed_step: float = _population_sim_accumulator  # Preserve all elapsed gameplay time.
+	_population_sim_accumulator = 0.0  # Reset accumulator after consuming elapsed time.
+	var changed: int = population.advance(elapsed_step)  # Advance arrivals and every individual energy/hunger by full elapsed time.
 	if changed == 0:  # No residents or changes yet.
 		return  # Skip redraw/save work.
-	_population_ui_accumulator += delta  # Accumulate UI cadence.
-	_population_save_accumulator += delta  # Accumulate autosave cadence.
+	_population_ui_accumulator += elapsed_step  # Accumulate UI cadence.
+	_population_save_accumulator += elapsed_step  # Accumulate autosave cadence.
 	var arrival_changed: int = int(population.event_serial != _last_population_event_serial)  # New group notice awaiting display.
 	if arrival_changed == 1:  # New people joined since previous frame.
 		_last_population_event_serial = population.event_serial  # Mark this notice as announced.
 		status_message = population.last_event  # Show alone or family arrival feedback.
-		_refresh_visuals()  # New people cards and status appear immediately.
+		_refresh_hud_only()  # New people cards and status appear immediately without redrawing unchanged world cards.
 		save_state()  # Persist arrivals immediately.
 		_population_save_accumulator = 0.0  # Reset autosave timer.
-	elif _population_ui_accumulator >= 0.5:  # Periodic repaint for changing energy and hunger bars.
+	elif _population_ui_accumulator >= performance.get_population_ui_interval():  # Periodic repaint at adaptive cadence.
 		_refresh_hud_only()  # Update person cards/details without redrawing world layer.
 		_population_ui_accumulator = 0.0  # Reset repaint cadence.
-	if _population_save_accumulator >= 5.0:  # Persist need drift periodically.
+	if _population_save_accumulator >= performance.get_save_interval():  # Persist need drift at adaptive cadence.
 		_population_save_accumulator = 0.0  # Reset cadence before writing.
 		save_state()  # Persist residents and all shared game state.
 
@@ -274,6 +324,9 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 	status_message = ""  # Clear old feedback when starting fresh placement.
 	preview_grid = Vector2i.ZERO  # Reset preview coordinate before mouse update.
 	update_preview_at_world(camera.get_global_mouse_position())  # Immediately evaluate the cell beneath the mouse.
+	_last_preview_cursor = camera.get_global_mouse_position()  # Cache initial pointer so stationary frames skip redundant preview work.
+	_preview_dirty = 0  # Initial placement preview has just been evaluated.
+	_preview_accumulator = 0.0  # Reset adaptive preview budget.
 	_refresh_visuals()  # Show grid and preview.
 	return 1  # Selection succeeded.
 
@@ -297,6 +350,9 @@ func select_entry(id: String) -> int:  # Begin placing a non-building catalog ca
 	status_message = ""  # Clear old feedback.
 	preview_grid = Vector2i.ZERO  # Reset preview coordinate.
 	update_preview_at_world(camera.get_global_mouse_position())  # Immediately preview under the mouse.
+	_last_preview_cursor = camera.get_global_mouse_position()  # Cache initial pointer for stationary redraw avoidance.
+	_preview_dirty = 0  # Initial placement preview has just been evaluated.
+	_preview_accumulator = 0.0  # Reset adaptive preview budget.
 	_refresh_visuals()  # Show grid and translucent card ghost.
 	return 1  # Selection succeeded.
 
@@ -316,6 +372,7 @@ func cancel_placement() -> void:  # Right-click or Escape cancellation path.
 	selected_definition = null  # Deselect current building.
 	selected_entry = null  # Deselect current entry card.
 	placement_kind = ""  # Clear placement type.
+	_preview_dirty = 0  # Stop preview updates after cancellation.
 	preview_valid = 0  # Clear validity flag.
 	preview_reason = ""  # Clear reason text.
 	status_message = ""  # Clear previous feedback.
@@ -574,6 +631,13 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	unit_arrivals = UnitArrivalState.new()  # Clear old random unit scheduler before loading.
 	_population_ui_accumulator = 0.0  # Reset need-bar repaint timer.
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
+	_population_sim_accumulator = 0.0  # Reset accumulated simulation time.
+	_animation_accumulator = 0.0  # Reset animation redraw budget.
+	_preview_accumulator = 0.0  # Reset preview redraw budget.
+	_preview_dirty = 0  # No active preview after reload.
+	_last_preview_cursor = Vector2(1.0e20, 1.0e20)  # Clear cached pointer.
+	if performance != null:  # Governor is runtime-only.
+		performance.reset()  # Re-evaluate adaptive quality from fresh load.
 	_last_population_event_serial = 0  # Reset arrival notice tracking.
 	_load_persisted_state()  # Reload saved bank and buildings.
 	_refresh_visuals()  # Redraw restored buildings and cards.
@@ -594,7 +658,7 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "performance": performance.get_state() if performance != null else {}, "population_tick_interval": performance.get_population_tick_interval() if performance != null else 0.1, "animation_interval": performance.get_animation_interval() if performance != null else 0.0, "save_interval": performance.get_save_interval() if performance != null else 15.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
 
 
 # Returns how many placed buildings are still actively under construction.

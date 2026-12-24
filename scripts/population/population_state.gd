@@ -151,7 +151,7 @@ func advance(delta: float) -> int:  # Update population simulation without auto-
 			changed = 1  # Mark dirty for UI/save cadence.
 	time_until_next_arrival -= delta  # Count down to next group.
 	var arrivals: int = 0  # Bound catch-up loops after long frames.
-	while time_until_next_arrival <= 0.0 and arrivals < 16:  # Arrive on schedule; alternate alone and family.
+	while time_until_next_arrival <= 0.0 and arrivals < 16:  # Arrive on schedule; alternate alone and family without discarding residents.
 		if arrival_group_index % 2 == 0:  # Even group indices are solo arrivals.
 			_arrive_alone()  # Generate one individual.
 		else:  # Odd groups arrive as families.

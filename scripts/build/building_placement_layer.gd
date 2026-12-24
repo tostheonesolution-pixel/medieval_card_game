@@ -23,6 +23,8 @@ func _draw() -> void:  # Render every persistent building and the live placement
 	var origin: Vector2 = TerrainProfile.ISLAND_ORIGIN  # Existing generated island top-left in world space.
 	var grid: float = BuildingCatalog.GRID_SIZE  # Existing placement grid cell size.
 	var zoom_value: float = maxf(0.05, _manager.camera.zoom.x if _manager.camera != null else 1.0)  # Camera zoom used to keep line widths readable.
+	var view_size: Vector2 = _manager.camera.get_viewport_rect().size / zoom_value if _manager.camera != null else Vector2(4096.0, 4096.0)  # Visible world extent at current zoom.
+	var view_rect: Rect2 = Rect2(_manager.camera.position - view_size * 0.5, view_size).grow(grid * 4.0) if _manager.camera != null else Rect2(origin, Vector2(TerrainProfile.WORLD_SIZE, TerrainProfile.WORLD_SIZE))  # Generous culling bounds including card shadows.
 	if _manager.placement_active == 1:  # Show the invisible snap grid only during placement mode.
 		var grid_color: Color = Color(1.0, 0.96, 0.82, 0.13)  # Subtle parchment-white grid lines.
 		for line_index: int in range(129):  # Draw 128 cells across and down the generated island only.
@@ -36,6 +38,9 @@ func _draw() -> void:  # Render every persistent building and the live placement
 			continue  # Leave the rest of the world renderable.
 		var placed_cells: Vector2i = _manager.get_rotated_cells(definition, plot.rotation)  # Oriented footprint dimensions.
 		var center: Vector2 = origin + (Vector2(plot.grid_x, plot.grid_y) + Vector2(placed_cells) * 0.5) * grid  # World center of the occupied footprint.
+		var building_extent: Vector2 = Vector2(placed_cells) * grid  # World footprint for off-screen culling.
+		if not view_rect.intersects(Rect2(center - building_extent * 0.5, building_extent)):  # Off-screen buildings consume neither draw calls nor temporary art objects.
+			continue  # Data remains intact and draws immediately when panned into view.
 		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0, plot.construction_progress)  # Individual building card with stage art, scaffolding and progress until complete.
 	for item: Variant in _manager.deployed.values():  # Draw every persistent person, food, and unit card.
 		var entity: PlacedEntity = item as PlacedEntity  # Typed deployed card record.
@@ -43,6 +48,9 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		if entry == null:  # Ignore unknown future entries safely.
 			continue  # Leave other cards renderable.
 		var entity_center: Vector2 = origin + (Vector2(entity.grid_x, entity.grid_y) + Vector2(entry.grid_size) * 0.5) * grid  # World center of deployed entity footprint.
+		var entity_extent: Vector2 = Vector2(entry.grid_size) * grid  # World footprint for off-screen culling.
+		if not view_rect.intersects(Rect2(entity_center - entity_extent * 0.5, entity_extent)):  # Off-screen units/entities remain saved and culled without drawing.
+			continue  # Panning back redraws them from complete in-memory data.
 		WorldEntityArt.draw_entry_card(self, entity_center, Vector2(entry.grid_size) * grid, entry, 1.0)  # Individual people, food, or unit card on map.
 	if _manager.placement_active == 1 and (_manager.selected_definition != null or _manager.selected_entry != null):  # Draw the mouse-attached card ghost.
 		var preview_kind: String = _manager.placement_kind  # Active building or entry placement path.
