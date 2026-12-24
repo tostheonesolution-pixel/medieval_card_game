@@ -36,6 +36,8 @@ func refresh() -> void:  # Called by manager after state mutations.
 
 # Opens or closes the building card menu.
 func toggle_menu() -> void:  # Toggle panel visibility from button or B key.
+	if menu_open == 0 and _manager != null and _manager.placement_active == 1:  # Opening the library abandons any old map preview.
+		_manager.cancel_placement()  # Keep map placement inactive while browsing cards.
 	menu_open = 1 - menu_open  # Switch integer menu state.
 	scroll_row = 0  # Start each opening at the first row.
 	_mouse_pos = get_viewport().get_mouse_position()  # Refresh hover coordinates.

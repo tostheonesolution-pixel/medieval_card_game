@@ -30,6 +30,7 @@ var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space m
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
 var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface above terrain.
+var _interface: CardInterface = null  # Separate parchment UI overlay drawn above the independent full-screen map.
 
 
 # Schedules automatic attachment when launched as the real game autoload.
@@ -43,11 +44,9 @@ func _attach_when_scene_ready() -> void:  # Attach safely after WorldRoot report
 	while is_inside_tree():  # Remain harmless during script-based logic tests with no current scene.
 		await get_tree().process_frame  # Let the main scene enter and finish its synchronous generation.
 		var scene: Node = get_tree().current_scene  # Read the actual running scene root.
-		if scene != null:  # Guard against a null or not-yet-created main scene.
-			var world_scene: WorldRoot = scene as WorldRoot if scene is WorldRoot else scene.find_child("WorldRoot", 1, 0) as WorldRoot  # Locate direct or card-nested existing world.
-			if world_scene != null and world_scene.get_world_state() == WorldRoot.WORLD_STATE_READY:  # Wait for existing map, never regenerate it.
-				attach_to_world(world_scene)  # Install cards, placement and persistence onto the ready world.
-				return  # Automatic attachment is complete.
+		if scene is WorldRoot and (scene as WorldRoot).get_world_state() == WorldRoot.WORLD_STATE_READY:  # Wait for the direct full-screen map, never nest or regenerate it.
+			attach_to_world(scene as WorldRoot)  # Install map placement, card overlay and persistence on the ready world.
+			return  # Automatic attachment is complete.
 
 
 # Attaches the construction system to an already generated world and restores saved state.
@@ -83,6 +82,7 @@ func _clear_runtime_nodes() -> void:  # Clear old visual state without touching 
 		_layer.queue_free()  # Defer safe layer cleanup.
 	_hud = null  # Clear stale HUD reference immediately.
 	_hud_canvas = null  # Clear stale canvas reference immediately.
+	_interface = null  # Clear stale card overlay reference immediately.
 	_layer = null  # Clear stale layer reference immediately.
 	_attached = 0  # Mark detached until installation completes.
 
@@ -97,11 +97,12 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 	_hud_canvas.name = "ConstructionHudLayer"  # Stable tree name for the UI layer.
 	_hud_canvas.layer = 20  # Keep cards above terrain and world art.
 	world.add_child(_hud_canvas)  # Attach HUD canvas to existing world.
-	_hud = BuildingHud.new()  # Allocate the custom-drawn building menu and HUD.
-	_hud.name = "BuildingHud"  # Stable tree name for the HUD control.
-	_hud.configure(self)  # Connect UI to manager, catalog and bank.
-	_hud_canvas.add_child(_hud)  # Add HUD so it fills the current viewport.
-	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Make the interface responsive to viewport changes.
+	_interface = CardInterface.new()  # Allocate separate parchment UI overlay; world nodes are never added to its viewport.
+	_interface.name = "CardInterface"  # Stable tree name for the separate card UI.
+	_interface.configure(self)  # Build HUD-only viewport and load the card artwork.
+	_hud_canvas.add_child(_interface)  # Draw the card overlay above the independent full-screen world.
+	_interface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Let overlay cover the current window and respond to resizing.
+	_hud = _interface.hud  # Expose HUD for refresh calls and live diagnostics.
 
 
 # Advances the snapped transparent preview under the real mouse while placement is active.
