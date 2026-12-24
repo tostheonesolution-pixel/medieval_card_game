@@ -40,9 +40,6 @@ var _population_ui_accumulator: float = 0.0  # Accumulates real seconds between 
 var _population_save_accumulator: float = 0.0  # Accumulates real seconds between population autosaves.
 var _population_sim_accumulator: float = 0.0  # Real elapsed time batched into the next adaptive NPC simulation tick.
 var _animation_accumulator: float = 0.0  # Real seconds accumulated toward the next permitted animation redraw.
-var _preview_accumulator: float = 0.0  # Real seconds accumulated toward the next pointer preview update.
-var _preview_dirty: int = 0  # Integer one when the snapped preview must update again.
-var _last_preview_cursor: Vector2 = Vector2(1.0e20, 1.0e20)  # Last world pointer used to skip stationary redraws.
 var _last_population_event_serial: int = 0  # Tracks arrival notices already announced in HUD.
 var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space mouse target used for rotation refresh.
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
@@ -112,9 +109,6 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
 	_population_sim_accumulator = 0.0  # Reset adaptive simulation tick accumulation.
 	_animation_accumulator = 0.0  # Reset animation redraw budget.
-	_preview_accumulator = 0.0  # Reset preview update budget.
-	_preview_dirty = 0  # No preview before a card is selected.
-	_last_preview_cursor = Vector2(1.0e20, 1.0e20)  # Reset stationary cursor cache.
 	_last_population_event_serial = population.event_serial  # Avoid replaying old arrival notices.
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
@@ -190,17 +184,7 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
 	var over_placement_controls: int = _hud.is_over_placement_control() if _hud != null else 0  # Explicit Confirm/Cancel hover must not relocate selected map preview.
 	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null and over_placement_controls == 0:  # Update active preview target only over map.
-		var preview_cursor: Vector2 = camera.get_global_mouse_position()  # World point beneath pointer or after camera motion.
-		if not preview_cursor.is_equal_approx(_last_preview_cursor):  # Only moving pointers/cameras can change the target cell.
-			_last_preview_cursor = preview_cursor  # Cache stationary pointer position.
-			_preview_dirty = 1  # Request re-evaluation for the new point.
-			_preview_accumulator = 0.0  # Start animation redraw budget fresh.
-		if _preview_dirty == 1:  # Skip all preview work while pointer and camera are stationary.
-			_preview_accumulator += delta  # Accumulate toward adaptive preview budget.
-			if _preview_accumulator >= performance.get_preview_interval():  # Respect current tier's repaint cadence.
-				_preview_accumulator = 0.0  # Reset preview budget.
-				_preview_dirty = 0  # Mark current pointer/camera state rendered.
-				update_preview_at_world(preview_cursor)  # Follow the mouse cursor over the existing map.
+		update_preview_at_world(camera.get_global_mouse_position())  # Follow exact pointer position every rendered game frame with zero throttling or interpolation.
 	_update_cursor_state()  # Select one of eight themed contextual cursors without touching input.
 
 
@@ -335,6 +319,11 @@ func _random_unit_site(cells: Vector2i) -> Vector2i:  # Rejection sampling respe
 func handle_placement_input(event: InputEvent) -> void:  # Receive map input forwarded by BuildingPlacementLayer.
 	if _attached == 0 or placement_active == 0:  # Ignore world build actions outside placement mode.
 		return  # Leave ordinary map navigation unchanged.
+	if event is InputEventMouseMotion:  # Resolve pointer movement immediately on the event, without waiting for next frame.
+		var move_event: InputEventMouseMotion = event as InputEventMouseMotion  # Typed pointer motion.
+		if camera != null and (_hud == null or _hud.is_over_placement_control() == 0):  # Keep preview frozen while pointer visits Confirm/Cancel controls.
+			update_preview_at_world(world_from_screen(move_event.position))  # Move shared building/entry preview to exact current cursor world point.
+		return  # Motion stays unconsumed so camera and normal pointer behavior remain untouched.
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_R:  # R rotates clockwise before placement.
 		rotate_placement()  # Rotate the selected preview.
 		get_viewport().set_input_as_handled()  # Consume the rotation key.
@@ -384,9 +373,6 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 	status_message = ""  # Clear old feedback when starting fresh placement.
 	preview_grid = Vector2i.ZERO  # Reset preview coordinate before mouse update.
 	update_preview_at_world(camera.get_global_mouse_position())  # Immediately evaluate the cell beneath the mouse.
-	_last_preview_cursor = camera.get_global_mouse_position()  # Cache initial pointer so stationary frames skip redundant preview work.
-	_preview_dirty = 0  # Initial placement preview has just been evaluated.
-	_preview_accumulator = 0.0  # Reset adaptive preview budget.
 	_refresh_visuals()  # Show grid and preview.
 	return 1  # Selection succeeded.
 
@@ -410,9 +396,6 @@ func select_entry(id: String) -> int:  # Begin placing a non-building catalog ca
 	status_message = ""  # Clear old feedback.
 	preview_grid = Vector2i.ZERO  # Reset preview coordinate.
 	update_preview_at_world(camera.get_global_mouse_position())  # Immediately preview under the mouse.
-	_last_preview_cursor = camera.get_global_mouse_position()  # Cache initial pointer for stationary redraw avoidance.
-	_preview_dirty = 0  # Initial placement preview has just been evaluated.
-	_preview_accumulator = 0.0  # Reset adaptive preview budget.
 	_refresh_visuals()  # Show grid and translucent card ghost.
 	return 1  # Selection succeeded.
 
@@ -432,7 +415,6 @@ func cancel_placement() -> void:  # Right-click or Escape cancellation path.
 	selected_definition = null  # Deselect current building.
 	selected_entry = null  # Deselect current entry card.
 	placement_kind = ""  # Clear placement type.
-	_preview_dirty = 0  # Stop preview updates after cancellation.
 	preview_valid = 0  # Clear validity flag.
 	preview_reason = ""  # Clear reason text.
 	status_message = ""  # Clear previous feedback.
@@ -702,9 +684,6 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
 	_population_sim_accumulator = 0.0  # Reset accumulated simulation time.
 	_animation_accumulator = 0.0  # Reset animation redraw budget.
-	_preview_accumulator = 0.0  # Reset preview redraw budget.
-	_preview_dirty = 0  # No active preview after reload.
-	_last_preview_cursor = Vector2(1.0e20, 1.0e20)  # Clear cached pointer.
 	if performance != null:  # Governor is runtime-only.
 		performance.reset()  # Re-evaluate adaptive quality from fresh load.
 	_last_population_event_serial = 0  # Reset arrival notice tracking.

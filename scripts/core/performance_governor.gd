@@ -127,11 +127,6 @@ func get_animation_interval() -> float:  # Construction math still advances ever
 	return 0.0  # Full frame-synced animation redraw at normal quality.
 
 
-# Returns minimum seconds between placement-preview updates while the cursor/camera changes.
-func get_preview_interval() -> float:  # Confirmation still validates at exact click time.
-	return get_animation_interval()  # Reuse adaptive repaint budget.
-
-
 # Exposes runtime quality measurements for HUD diagnostics and verification.
 func get_state() -> Dictionary:  # Read-only performance snapshot.
 	return {"tier": tier, "smoothed_fps": smoothed_fps, "reason": reason}  # Runtime-only values.
