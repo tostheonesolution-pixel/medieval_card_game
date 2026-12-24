@@ -44,6 +44,84 @@ func refresh() -> void:  # Called by manager after state mutations.
 	queue_redraw()  # Schedule the custom interface to repaint.
 
 
+# Resolves the context cursor from the current UI, world hover and gameplay availability.
+func get_cursor_state_hint() -> String:  # Pure read-only mapping used by the single custom cursor.
+	if _manager == null:  # Not configured yet.
+		return GameCursor.STATE_NORMAL  # Safe pointer.
+	if menu_open == 1:  # Contexts inside existing menus.
+		var layout: Dictionary = _layout()  # Shared hit layout; manager caches calls while context is unchanged.
+		for item: Variant in layout["nav"] as Array:  # Top navigation buttons.
+			if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Pointer over interactive button.
+				return GameCursor.STATE_HOVER  # Gauntlet interaction cursor.
+		if not selected_person_id.is_empty() and _person_detail_rect.has_point(_mouse_pos):  # Resident detail controls.
+			return GameCursor.STATE_TALK  # Dialogue cursor.
+		if active_menu == "search":  # Unified card browser contextual controls.
+			if (layout["search_field"] as Rect2).has_point(_mouse_pos):  # Name input.
+				return GameCursor.STATE_HOVER  # Interactive text field.
+			for filter_item: Variant in layout["filters"] as Array:  # Category chips.
+				if ((filter_item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Pointer over filter.
+					return GameCursor.STATE_HOVER  # Interactive category button.
+		var hovered: Dictionary = _hovered_menu_card(layout)  # Actual card under pointer.
+		if not hovered.is_empty():  # Card context.
+			return _menu_card_cursor_state(hovered)  # Map item type/availability to one of eight states.
+		return GameCursor.STATE_NORMAL  # Bare drawer space uses default dagger.
+	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Compact top-bar scale.
+	var top: Dictionary = _top_bar_layout(s)  # Already-optimized compact header geometry.
+	for item: Variant in top["buttons"] as Array:  # Always-available menu buttons.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Pointer over navigation.
+			return GameCursor.STATE_HOVER  # Interactive hover cursor.
+	for item: Variant in top["pills"] as Array:  # Live resource balances.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Pointer over resources.
+			return GameCursor.STATE_GRAB  # Resource/loot cursor.
+	if not _world_hover.is_empty():  # Pointer over an individual placed map card.
+		return _world_hover_cursor_state(_world_hover)  # Map building, unit, resource or busy state.
+	return GameCursor.STATE_NORMAL  # Bare map uses default dagger.
+
+
+# Maps a visible menu card to its context cursor including unavailable/locked status.
+func _menu_card_cursor_state(card: Dictionary) -> String:  # Building, person and entry contexts.
+	if card.has("definition"):  # Building card.
+		var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Card type.
+		if _manager.bank.level < definition.unlock_level or _manager.bank.can_afford(definition.cost) == 0:  # Locked/unaffordable action unavailable.
+			return GameCursor.STATE_BLOCKED  # Rusted chained sword cursor.
+		return _building_cursor_state(definition)  # Healer magic, military combat or generic interact.
+	if card.has("person"):  # Resident card.
+		return GameCursor.STATE_TALK  # Speech scroll and quill.
+	if card.has("entry"):  # Food, unit or resource entry template.
+		return _entry_cursor_state(card["entry"] as MenuEntry)  # Entry type context.
+	return GameCursor.STATE_NORMAL  # Unknown card safely uses default.
+
+
+# Maps a hovered world-space card to its context cursor.
+func _world_hover_cursor_state(card: Dictionary) -> String:  # Individual placed object context.
+	if card.has("definition"):  # Placed building.
+		var plot: PlacedBuilding = card.get("plot", null) as PlacedBuilding  # Live construction record.
+		if plot != null and plot.construction_progress < 1.0:  # Still being built.
+			return GameCursor.STATE_WAIT  # Hourglass busy cursor.
+		return _building_cursor_state(card["definition"] as BuildingDefinition)  # Functional building context.
+	if card.has("entry"):  # Deployed wandering unit or legacy food/resource token.
+		return _entry_cursor_state(card["entry"] as MenuEntry)  # Entry type context.
+	return GameCursor.STATE_NORMAL  # Safe default.
+
+
+# Maps a placeable/active building's function to a cursor context.
+func _building_cursor_state(definition: BuildingDefinition) -> String:  # Active buildings share existing definitions.
+	if definition.id == "healer":  # Herbalism/magic service.
+		return GameCursor.STATE_CAST  # Blue crystal sceptre.
+	if definition.category == "Military":  # Watchtower, barracks or future military buildings.
+		return GameCursor.STATE_ATTACK  # Crossed swords.
+	return GameCursor.STATE_HOVER  # Generic interactive object.
+
+
+# Maps one menu-backed card template to cursor context.
+func _entry_cursor_state(entry: MenuEntry) -> String:  # Food, wandering units and resources.
+	if entry.menu_id == "units":  # Wandering soldiers are combat-related.
+		return GameCursor.STATE_ATTACK  # Crossed blades.
+	if entry.menu_id == "resources" or entry.menu_id == "food":  # Stored supplies and lootable stock.
+		return GameCursor.STATE_GRAB  # Armored grasping hand.
+	return GameCursor.STATE_HOVER  # Other interactive entries.
+
+
 # Detects when the mouse cursor moves onto or away from an individual placed map card.
 func _process(_delta: float) -> void:  # Poll cards under the cursor because the map can move beneath a stationary mouse.
 	if _manager == null or _manager.camera == null:  # Wait until attached to a live world.

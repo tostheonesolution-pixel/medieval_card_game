@@ -50,6 +50,7 @@ var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
 var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface above terrain.
 var _cursor_layer: CanvasLayer = null  # Highest UI-only canvas hosting the custom pointer.
 var _cursor: GameCursor = null  # Custom arrow rendered above every game object without consuming input.
+var _cursor_context_key: String = ""  # Cheap cache key avoids rebuilding HUD layout every frame while cursor context is unchanged.
 
 
 # Schedules automatic attachment when launched as the real game autoload.
@@ -144,6 +145,7 @@ func _clear_runtime_nodes() -> void:  # Clear old visual state without touching 
 	_hud_canvas = null  # Clear stale canvas reference immediately.
 	_cursor = null  # Clear stale custom cursor reference immediately.
 	_cursor_layer = null  # Clear stale cursor canvas reference immediately.
+	_cursor_context_key = ""  # Reset cursor context cache after detaching UI.
 	_layer = null  # Clear stale layer reference immediately.
 	_attached = 0  # Mark detached until installation completes.
 
@@ -198,6 +200,37 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 				_preview_accumulator = 0.0  # Reset preview budget.
 				_preview_dirty = 0  # Mark current pointer/camera state rendered.
 				update_preview_at_world(preview_cursor)  # Follow the mouse cursor over the existing map.
+	_update_cursor_state()  # Select one of eight themed contextual cursors without touching input.
+
+
+# Chooses the active cursor state from placement, map dragging and actual hovered UI/world item.
+func _update_cursor_state() -> void:  # Context resolution runs automatically every frame with cached signature.
+	if _cursor == null or camera == null or _hud == null:  # Wait until UI pointer is installed.
+		return  # Nothing to style yet.
+	var hover_ready: String = ""  # Capture construction completion change while hovering same building.
+	if _hud._world_hover.has("plot"):  # Live placed building under pointer.
+		var hover_plot: PlacedBuilding = _hud._world_hover["plot"] as PlacedBuilding  # Construction state.
+		hover_ready = str(int(hover_plot != null and hover_plot.construction_progress >= 1.0))  # Busy or ready token.
+	var economy_sig: String = "%s:%s" % [bank.level if bank != null else 0, str(bank.resources) if bank != null else ""]  # Affordability changes cursor state even with stationary mouse.
+	var signature: String = "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [_hud.menu_open, _hud.active_menu, _hud.search_query, _hud.search_category, _hud.scroll_row, _hud._mouse_pos, _hud.selected_person_id, _hud._world_hover_key, hover_ready, placement_active, preview_valid, camera._drag_state, selected_entry.id if selected_entry != null else "", economy_sig, selected_definition.id if selected_definition != null else "", selected_definition.category if selected_definition != null else ""]  # All inputs that can change pointer context.
+	if signature == _cursor_context_key:  # Avoid expensive menu layout resolution on unchanged frames.
+		return  # Current cursor already reflects context.
+	_cursor_context_key = signature  # Remember resolved context signature.
+	var next_state: String = GameCursor.STATE_NORMAL  # Default dagger over open map.
+	if placement_active == 1 and (selected_definition != null or selected_entry != null):  # Active building placement.
+		if preview_valid == 0:  # Invalid terrain, overlap, bounds or funds.
+			next_state = GameCursor.STATE_BLOCKED  # Rusted chained sword.
+		elif selected_definition != null and selected_definition.id == "healer":  # Healer placement is restorative magic context.
+			next_state = GameCursor.STATE_CAST  # Blue crystal sceptre.
+		elif selected_definition != null and selected_definition.category == "Military":  # Defensive/military buildings.
+			next_state = GameCursor.STATE_ATTACK  # Crossed flaming swords.
+		else:  # Valid ordinary building placement.
+			next_state = GameCursor.STATE_HOVER  # Interactive gauntlet.
+	elif camera._drag_state == 1:  # Middle-button map grab in progress.
+		next_state = GameCursor.STATE_GRAB  # Armored grabbing hand.
+	else:  # Normal hover over menus, top bar, map cards or bare map.
+		next_state = _hud.get_cursor_state_hint()  # Single UI-owned context mapping.
+	_cursor.set_cursor_state(next_state)  # Switch only visible sprite when context differs.
 
 
 # Advances every under-construction building and saves progress periodically and on completion.
