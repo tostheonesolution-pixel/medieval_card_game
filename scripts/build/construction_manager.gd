@@ -10,6 +10,7 @@ var auto_attach_state: int = 1  # Integer one lets the autoload attach itself to
 var world: WorldRoot = null  # Existing generated world being extended without modifying its terrain.
 var camera: WorldCamera = null  # Existing mouse-anchored world camera.
 var catalog: BuildingCatalog = null  # Reusable building definitions separated from UI.
+var menu_catalog: MenuCatalog = null  # Reusable food, people and resource card definitions separated from UI.
 var bank: BankState = null  # Persistent economy for construction resources.
 var save_store: GameSaveStore = null  # Documents/My Games save backend with test override support.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
@@ -30,7 +31,6 @@ var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space m
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
 var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface above terrain.
-var _interface: CardInterface = null  # Separate parchment UI overlay drawn above the independent full-screen map.
 
 
 # Schedules automatic attachment when launched as the real game autoload.
@@ -57,6 +57,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	_fields = world._fields  # Read existing terrain heights without changing them.
 	_hydrology = world._hydrology  # Read existing river masks without changing them.
 	catalog = BuildingCatalog.new()  # Load reusable building definitions separately from UI.
+	menu_catalog = MenuCatalog.new()  # Load reusable food, people and resource definitions separately from UI.
 	bank = BankState.new()  # Start with a clean economy before loading saved values.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
@@ -82,7 +83,6 @@ func _clear_runtime_nodes() -> void:  # Clear old visual state without touching 
 		_layer.queue_free()  # Defer safe layer cleanup.
 	_hud = null  # Clear stale HUD reference immediately.
 	_hud_canvas = null  # Clear stale canvas reference immediately.
-	_interface = null  # Clear stale card overlay reference immediately.
 	_layer = null  # Clear stale layer reference immediately.
 	_attached = 0  # Mark detached until installation completes.
 
@@ -97,12 +97,11 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 	_hud_canvas.name = "ConstructionHudLayer"  # Stable tree name for the UI layer.
 	_hud_canvas.layer = 20  # Keep cards above terrain and world art.
 	world.add_child(_hud_canvas)  # Attach HUD canvas to existing world.
-	_interface = CardInterface.new()  # Allocate separate parchment UI overlay; world nodes are never added to its viewport.
-	_interface.name = "CardInterface"  # Stable tree name for the separate card UI.
-	_interface.configure(self)  # Build HUD-only viewport and load the card artwork.
-	_hud_canvas.add_child(_interface)  # Draw the card overlay above the independent full-screen world.
-	_interface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Let overlay cover the current window and respond to resizing.
-	_hud = _interface.hud  # Expose HUD for refresh calls and live diagnostics.
+	_hud = BuildingHud.new()  # Allocate full-screen transparent HUD hosting separate navigation menus.
+	_hud.name = "BuildingHud"  # Stable tree name for the navigation interface.
+	_hud.configure(self)  # Connect UI to catalog, bank and placement state.
+	_hud_canvas.add_child(_hud)  # Add HUD so it fills the current viewport without enclosing the map.
+	_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Make the HUD responsive to viewport changes.
 
 
 # Advances the snapped transparent preview under the real mouse while placement is active.

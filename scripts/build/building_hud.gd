@@ -2,6 +2,7 @@ extends Control  # Custom-drawn responsive building cards, category browser, res
 class_name BuildingHud  # Global class name for the construction interface.
 
 const CATEGORIES: Array[String] = BuildingCatalog.CATEGORIES  # Ordered category names shared with the catalog.
+const MENUS: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "food", "label": "Food", "shortcut": KEY_F}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}]  # Separate navigation menus and their shortcuts.
 const CARD_HEIGHT: float = 236.0  # Base card height in interface scale units.
 var FONT: Font = ThemeDB.fallback_font  # Default Godot font used for all custom-drawn text.
 const CREAM: Color = Color("f2e4c8")  # Warm parchment primary text.
@@ -14,8 +15,10 @@ const GREEN: Color = Color("78d58a")  # Valid placement and unlocked status.
 const RED: Color = Color("f07068")  # Invalid placement and unavailable status.
 const RESOURCE_COLORS: Dictionary = {"gold": Color("e2b64f"), "wood": Color("bd8050"), "stone": Color("a9b3b8"), "food": Color("98c96b")}  # O(1) resource colour lookup.
 
-var menu_open: int = 0  # Integer one when the building menu panel is visible.
+var menu_open: int = 0  # Integer one while one of the separate navigation menus is open.
+var active_menu: String = "buildings"  # Currently selected navigation menu id.
 var selected_category: int = 0  # Active category tab index.
+var selected_entry_id: String = ""  # Last inspected food, person or resource card.
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
@@ -34,11 +37,15 @@ func refresh() -> void:  # Called by manager after state mutations.
 	queue_redraw()  # Schedule the custom interface to repaint.
 
 
-# Opens or closes the building card menu.
-func toggle_menu() -> void:  # Toggle panel visibility from button or B key.
+# Opens the selected navigation menu, closes it on repeat, or switches menus.
+func toggle_menu(menu_id: String = "buildings") -> void:  # Toggle one separate menu from a button or its shortcut.
+	if menu_open == 1 and active_menu == menu_id:  # Clicking the active navigation button closes its drawer.
+		close_menu()  # Collapse the drawer and restore the full map.
+		return  # Finished.
 	if menu_open == 0 and _manager != null and _manager.placement_active == 1:  # Opening the library abandons any old map preview.
 		_manager.cancel_placement()  # Keep map placement inactive while browsing cards.
-	menu_open = 1 - menu_open  # Switch integer menu state.
+	active_menu = menu_id  # Switch to the requested separate menu.
+	menu_open = 1  # Mark the navigation drawer visible.
 	scroll_row = 0  # Start each opening at the first row.
 	_mouse_pos = get_viewport().get_mouse_position()  # Refresh hover coordinates.
 	queue_redraw()  # Repaint the changed menu.
@@ -56,15 +63,20 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		return  # No HUD to operate.
 	if event is InputEventMouseMotion:  # Track hover for buttons and available cards.
 		_mouse_pos = (event as InputEventMouseMotion).position  # Store viewport-space hover point.
-		if menu_open == 1:  # Repaint highlights only while interactive.
-			queue_redraw()  # Refresh hover styling.
+		queue_redraw()  # Refresh hover styling for navigation buttons and open cards.
 		return  # Motion is never consumed.
 	if event is InputEventKey and event.pressed and not event.echo:  # Keyboard shortcuts.
 		var key: InputEventKey = event as InputEventKey  # Typed key event.
-		if key.keycode == KEY_B:  # B toggles the building menu.
-			toggle_menu()  # Open or close the card panel.
-			get_viewport().set_input_as_handled()  # Consume toggle key.
-		elif key.keycode == KEY_ESCAPE:  # Escape closes menu first, otherwise cancels placement.
+		var handled_shortcut: int = 0  # Integer one when a navigation shortcut matched.
+		for menu_item: Dictionary in MENUS:  # Discover each navigation shortcut from shared data.
+			if key.keycode == int(menu_item["shortcut"]):  # Key belongs to a separate menu.
+				toggle_menu(str(menu_item["id"]))  # Open, close or switch that menu.
+				get_viewport().set_input_as_handled()  # Consume navigation key.
+				handled_shortcut = 1  # Stop after the matched shortcut.
+				break  # Only one menu matches each key.
+		if handled_shortcut == 1:  # Navigation already processed.
+			return  # Do not treat it as Escape or pass it to map rotation.
+		if key.keycode == KEY_ESCAPE:  # Escape closes menu first, otherwise cancels placement.
 			if menu_open == 1:  # Close the overlay first.
 				close_menu()  # Dismiss card browser.
 				get_viewport().set_input_as_handled()  # Consume Escape.
@@ -88,10 +100,12 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		return  # Wheel consumed.
 	if not button.pressed:  # Only pressed clicks trigger actions.
 		return  # Release events ignored.
-	if button.button_index == MOUSE_BUTTON_LEFT and (layout["toggle"] as Rect2).has_point(button.position):  # Toggle button always clickable.
-		toggle_menu()  # Open or close panel.
-		get_viewport().set_input_as_handled()  # Consume click.
-		return  # Done.
+	for menu_item: Variant in layout["nav"] as Array:  # Navigation buttons are always clickable.
+		var nav_item: Dictionary = menu_item as Dictionary  # Button layout record.
+		if button.button_index == MOUSE_BUTTON_LEFT and (nav_item["rect"] as Rect2).has_point(button.position):  # Cursor over this menu button.
+			toggle_menu(str(nav_item["id"]))  # Open, close or switch this separate menu.
+			get_viewport().set_input_as_handled()  # Consume click.
+			return  # Done.
 	if menu_open == 0:  # When panel closed, non-button clicks fall through to map placement/cancel.
 		return  # Do not consume.
 	if button.button_index == MOUSE_BUTTON_RIGHT:  # Right click closes the card browser.
@@ -104,7 +118,8 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	if not (layout["panel"] as Rect2).has_point(button.position):  # Clicking outside the panel dismisses it.
 		close_menu()  # Close overlay.
 		return  # Done.
-	for tab_index: int in range(CATEGORIES.size()):  # Test the six category tabs.
+	var tabs: Array = layout["tabs"] as Array  # Only building menu has category tabs.
+	for tab_index: int in range(tabs.size()):  # Test available category tabs.
 		var tab_rect: Rect2 = (layout["tabs"] as Array)[tab_index]  # Retrieve tab rectangle.
 		if tab_rect.has_point(button.position):  # Tab clicked.
 			selected_category = tab_index  # Switch active category.
@@ -115,61 +130,119 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	for entry: Variant in cards:  # Find clicked card.
 		var card: Dictionary = entry as Dictionary  # Card layout dictionary.
 		if (card["rect"] as Rect2).has_point(button.position):  # Cursor inside this card.
-			var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Retrieve card building definition.
-			var chosen: int = _manager.select_building(definition.id)  # Attempt selection with unlock/afford checks.
-			if chosen == 1:  # Valid selection enters placement mode.
-				close_menu()  # Collapse menu to expose map for placement.
-			else:  # Unavailable click shows manager feedback.
-				queue_redraw()  # Refresh message.
+			if card.has("definition"):  # Individual building card.
+				var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Retrieve card building definition.
+				var chosen: int = _manager.select_building(definition.id)  # Attempt selection with unlock/afford checks.
+				if chosen == 1:  # Valid selection enters placement mode.
+					close_menu()  # Collapse menu to expose map for placement.
+				else:  # Unavailable click shows manager feedback.
+					queue_redraw()  # Refresh message.
+			else:  # Individual food, person or resource card.
+				var menu_entry: MenuEntry = card["entry"] as MenuEntry  # Retrieve card entry definition.
+				selected_entry_id = menu_entry.id  # Highlight inspected card.
+				_manager.status_message = _entry_detail(menu_entry)  # Show relevant information for this object.
+				queue_redraw()  # Refresh selection and feedback.
 			return  # Done.
 
 
-# Computes responsive rectangles and the visible card slice from the current viewport.
+# Computes responsive navigation buttons, resource pills and individual card rectangles.
 func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit testing.
 	if size.x <= 0.0 or size.y <= 0.0:  # Guard during initial layout.
-		return {"scale": 0.3, "toggle": Rect2(), "panel": Rect2(), "content": Rect2(), "tabs": [], "cards": []}  # Empty safe layout.
-	var s: float = clampf(minf(size.x / 1200.0, size.y / 760.0), 0.30, 4.0)  # Enlarge interface within the compact card content window while remaining responsive.
+		return {"scale": 0.3, "nav": [], "pills": [], "panel": Rect2(), "content": Rect2(), "tabs": [], "cards": [], "row_height": 1.0}  # Empty safe layout.
+	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Full-screen HUD scale; map stays untouched beneath.
 	var margin: float = 24.0 * s  # Outer safe spacing.
-	var toggle: Rect2 = Rect2(margin, margin, 238.0 * s, 54.0 * s)  # Always-visible Buildings toggle button.
-	var panel_width: float = minf(size.x - margin * 2.0, 1010.0 * s)  # Card panel width capped by viewport.
-	if size.x < 760.0 * s:  # Narrow windows use nearly full width.
-		panel_width = size.x - margin * 2.0  # Expand panel across available width.
-	var panel_x: float = size.x - margin - panel_width  # Anchor panel to the right edge.
-	var panel_y: float = margin if toggle.end.x + margin <= panel_x else toggle.end.y + margin * 0.7  # Move panel below toggle when horizontal space is tight.
-	var panel: Rect2 = Rect2(panel_x, panel_y, panel_width, maxf(60.0 * s, size.y - panel_y - margin))  # Responsive panel rectangle.
-	var header_height: float = 62.0 * s  # Title/header strip height.
-	var tabs_height: float = 86.0 * s  # Two rows of three category tabs.
-	var footer_height: float = 34.0 * s  # Status feedback strip.
+	var top_bar: Dictionary = _top_bar_layout(s)  # Shared navigation and resource geometry.
+	var panel_width: float = minf(size.x - margin * 2.0, 700.0 * s)  # Compact drawer leaves most of the map visible.
+	if size.x < 560.0 * s:  # Narrow windows use the available width rather than overflowing.
+		panel_width = size.x - margin * 2.0  # Fit the drawer to small screens.
+	var panel_x: float = size.x - margin - panel_width  # Right-side drawer remains a separate UI element.
+	var panel_y: float = float(top_bar["bottom"]) + 8.0 * s  # Never cover navigation controls.
+	panel_y = minf(panel_y, maxf(margin, size.y - margin - 60.0 * s))  # Keep the drawer on screen in tiny viewports.
+	var panel: Rect2 = Rect2(panel_x, panel_y, panel_width, maxf(1.0, size.y - panel_y - margin))  # Ordinary menu panel, not a frame around the map.
+	var header_height: float = 58.0 * s  # Menu title strip.
+	var tabs_height: float = 86.0 * s if active_menu == "buildings" else 0.0  # Only the Buildings menu needs category tabs.
+	var footer_height: float = 34.0 * s  # Feedback line at panel bottom.
 	var inner: float = 16.0 * s  # Panel horizontal padding.
 	var tab_gap: float = 6.0 * s  # Gap between category buttons.
-	var tab_width: float = (panel_width - inner * 2.0 - tab_gap * 2.0) / 3.0  # Width of each of three tab columns.
-	var tab_height: float = (tabs_height - tab_gap) * 0.5  # Height of each of two tab rows.
-	var tabs: Array[Rect2] = []  # Six tab rectangles in category order.
-	for tab_index: int in range(6):  # Build two rows of three tabs.
-		var col: int = tab_index % 3  # Column index.
-		var row: int = int(tab_index / 3)  # Row index.
-		tabs.append(Rect2(panel_x + inner + float(col) * (tab_width + tab_gap), panel_y + header_height + float(row) * (tab_height + tab_gap), tab_width, tab_height))  # Store tab rectangle.
-	var content: Rect2 = Rect2(panel_x + inner, panel_y + header_height + tabs_height + 8.0 * s, panel_width - inner * 2.0, maxf(1.0, panel_height_for(panel) - header_height - tabs_height - footer_height - 12.0 * s))  # Scrollable card viewport inside panel.
-	var columns: int = 2 if content.size.x >= 520.0 * s else 1  # Two columns when width permits, otherwise one.
-	var gap: float = 12.0 * s  # Gap between card columns and rows.
-	var card_width: float = (content.size.x - gap * float(columns - 1)) / float(columns)  # Responsive card width.
+	var tab_width: float = (panel_width - inner * 2.0 - tab_gap * 2.0) / 3.0  # Width of one of three tab columns.
+	var tab_height: float = (tabs_height - tab_gap) * 0.5  # Height of one of two tab rows.
+	var tabs: Array[Rect2] = []  # Category hit rectangles for Buildings only.
+	if active_menu == "buildings" and panel.size.y >= header_height + tabs_height + CARD_HEIGHT * s + footer_height:  # Building category navigation only when enough height remains for cards.
+		for tab_index: int in range(6):  # Two rows of three categories.
+			var col: int = tab_index % 3  # Column index.
+			var row: int = int(tab_index / 3)  # Row index.
+			tabs.append(Rect2(panel_x + inner + float(col) * (tab_width + tab_gap), panel_y + header_height + float(row) * (tab_height + tab_gap), tab_width, tab_height))  # Store tab rectangle.
+	var content: Rect2 = Rect2(panel_x + inner, panel_y + header_height + tabs_height + 6.0 * s, panel_width - inner * 2.0, maxf(1.0, panel.size.y - header_height - tabs_height - footer_height - 10.0 * s))  # Scrollable card area inside the menu.
+	var columns: int = 2 if content.size.x >= 260.0 * s else 1  # Two card columns when width permits.
+	var gap: float = 10.0 * s  # Gap between columns and rows.
+	var card_width: float = (content.size.x - gap * float(columns - 1)) / float(columns)  # Responsive individual card width.
 	var card_height: float = CARD_HEIGHT * s  # Scaled card height.
 	var row_stride: float = card_height + gap  # Vertical row pitch.
-	var visible_rows: int = maxi(1, int(floor((content.size.y + gap) / row_stride)))  # Complete rows fitting in content viewport.
-	var definitions: Array[BuildingDefinition] = _manager.catalog.get_for_category(CATEGORIES[selected_category])  # Category data from catalog, not UI.
-	var total_rows: int = int(ceil(float(definitions.size()) / float(columns)))  # Number of card rows in category.
+	var visible_rows: int = int(floor((content.size.y + gap) / row_stride))  # Complete rows that fit without overflow.
+	var definitions: Array[BuildingDefinition] = []  # Building card records when Buildings is active.
+	var entries: Array[MenuEntry] = []  # Food, people or resource records for other menus.
+	var item_count: int = 0  # Total records in active menu.
+	if active_menu == "buildings":  # Buildings come from the reusable building catalog.
+		definitions = _manager.catalog.get_for_category(CATEGORIES[selected_category])  # Selected building category data.
+		item_count = definitions.size()  # Count building cards.
+	else:  # Food, People and Resources come from their separate catalog.
+		entries = _manager.menu_catalog.get_for_menu(active_menu)  # Data-driven non-building records.
+		item_count = entries.size()  # Count informational cards.
+	var total_rows: int = int(ceil(float(item_count) / float(columns)))  # Card rows in active menu.
 	var max_scroll: int = maxi(0, total_rows - visible_rows)  # Highest legal first visible row.
 	scroll_row = clampi(scroll_row, 0, max_scroll)  # Clamp browsing offset.
-	var cards: Array[Dictionary] = []  # Visible card rectangles with definitions.
-	for card_index: int in range(scroll_row * columns, definitions.size()):  # Walk cards from first visible row.
-		var relative_index: int = card_index - scroll_row * columns  # Position within visible slice.
-		var col: int = relative_index % columns  # Card column.
-		var row: int = int(relative_index / columns)  # Card relative row.
-		if row >= visible_rows:  # Stop at bottom of content viewport.
-			break  # Remaining cards accessed through scrolling.
-		var rect: Rect2 = Rect2(content.position.x + float(col) * (card_width + gap), content.position.y + float(row) * row_stride, card_width, card_height)  # Card rectangle.
-		cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair layout and data.
-	return {"scale": s, "toggle": toggle, "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Return complete layout description.
+	var cards: Array[Dictionary] = []  # Visible card rectangles and matching data.
+	if visible_rows > 0:  # Only draw when rows actually fit.
+		for card_index: int in range(scroll_row * columns, item_count):  # Walk records from first visible row.
+			var relative_index: int = card_index - scroll_row * columns  # Position within visible slice.
+			var col: int = relative_index % columns  # Card column.
+			var row: int = int(relative_index / columns)  # Card relative row.
+			if row >= visible_rows:  # Stop at bottom of content area.
+				break  # Remaining cards are available by scrolling.
+			var rect: Rect2 = Rect2(content.position.x + float(col) * (card_width + gap), content.position.y + float(row) * row_stride, card_width, card_height)  # Individual card rectangle.
+			if active_menu == "buildings":  # Building card record includes its reusable definition.
+				cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair layout with building data.
+			else:  # Entry card record includes its MenuEntry.
+				cards.append({"rect": rect, "entry": entries[card_index]})  # Pair layout with entry data.
+	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
+
+
+# Calculates navigation buttons and live resource pills, wrapping only when screen width requires it.
+func _top_bar_layout(s: float) -> Dictionary:  # Shared top HUD geometry without any enclosing card.
+	var margin: float = 24.0 * s  # Outer screen spacing.
+	var gap: float = 6.0 * s  # Gap between controls.
+	var button_height: float = 46.0 * s  # Height of one navigation button.
+	var button_width: float = 142.0 * s  # Width shared by the four menu buttons.
+	var x: float = margin  # Start at top-left of the full map screen.
+	var y: float = margin  # First navigation row.
+	var buttons: Array[Dictionary] = []  # Ordered navigation hit records.
+	for menu_item: Dictionary in MENUS:  # One button per separate menu.
+		if x + button_width > size.x - margin and x > margin:  # Wrap when the next button would overflow horizontally.
+			x = margin  # Restart at left edge.
+			y += button_height + gap  # Move to next row.
+		buttons.append({"id": menu_item["id"], "label": menu_item["label"], "rect": Rect2(x, y, button_width, button_height)})  # Store button geometry and caption.
+		x += button_width + gap  # Advance to next button.
+	var nav_bottom: float = y + button_height  # Bottom of navigation area.
+	var fs: int = maxi(10, int(round(19.0 * s)))  # Resource text size.
+	var one_row: int = int(y == margin)  # Whether all menu buttons fit on the first row.
+	var px: float = x + 6.0 * s if one_row == 1 else margin  # Put resources beside navigation when there is room.
+	var py: float = margin if one_row == 1 else nav_bottom + 8.0 * s  # Otherwise use a second row.
+	var pills: Array[Dictionary] = []  # Live resource pill geometry.
+	for resource_name: String in BankState.RESOURCE_ORDER:  # Draw each known bank balance.
+		var label: String = "%s %d" % [resource_name.capitalize(), int(_manager.bank.resources.get(resource_name, 0))]  # Readable current balance.
+		var pill_width: float = FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 34.0 * s  # Room for text and coloured dot.
+		if px + pill_width > size.x - margin:  # Wrap resource pills that do not fit this row.
+			if py == margin and px > x:  # First row was partly filled beside nav buttons.
+				py = nav_bottom + 8.0 * s  # Move remaining pills beneath navigation.
+				px = margin  # Start second row from left edge.
+			if px + pill_width > size.x - margin:  # Ultra-narrow screen cannot fit this pill.
+				break  # Remaining resources still appear in their own menu.
+		pills.append({"name": resource_name, "label": label, "rect": Rect2(px, py, pill_width, button_height)})  # Store resource pill geometry.
+		px += pill_width + 8.0 * s  # Advance to next pill.
+	var bottom: float = nav_bottom  # Top HUD always includes navigation.
+	for pill: Dictionary in pills:  # Extend bottom to include resource row if present.
+		bottom = maxf(bottom, (pill["rect"] as Rect2).end.y)  # Track lowest control.
+	return {"buttons": buttons, "pills": pills, "bottom": bottom}  # Return top-bar measurements.
 
 
 # Helper returning current panel height for content calculation.
@@ -192,40 +265,40 @@ func _draw() -> void:  # Custom canvas paint callback.
 		_draw_status_toast(layout, s)  # Bottom-left status message.
 
 
-# Draws the menu toggle and current resource bank balances.
-func _draw_top_bar(layout: Dictionary, s: float) -> void:  # Persistent top HUD.
-	var toggle: Rect2 = layout["toggle"] as Rect2  # Buildings button rectangle.
-	var hovered: int = int(toggle.has_point(_mouse_pos))  # Hover feedback integer.
-	_box(toggle, Color("4a3524") if hovered == 0 else Color("60462d"), GOLD if hovered == 1 or menu_open == 1 else Color("b39767"), 2.0 * s, 11.0 * s)  # Styled menu button.
-	_text_centered(toggle, "Buildings  [B]", int(round(24.0 * s)), CREAM)  # Button caption.
-	var fs: int = maxi(10, int(round(19.0 * s)))  # Resource font size.
-	var x: float = toggle.end.x + 12.0 * s  # Start resource pills after button.
-	for resource_name: String in BankState.RESOURCE_ORDER:  # Draw every bank resource.
-		var value: int = int(_manager.bank.resources.get(resource_name, 0))  # Current balance.
-		var label: String = "%s %d" % [resource_name.capitalize(), value]  # Readable resource label.
-		var text_width: float = FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x  # Measure label for pill width.
-		var pill_width: float = text_width + 34.0 * s  # Room for coloured coin dot.
-		var pill: Rect2 = Rect2(x, toggle.position.y + 5.0 * s, pill_width, toggle.size.y - 10.0 * s)  # Resource pill rectangle.
-		if pill.end.x > size.x - 8.0 * s:  # Hide pills that would overflow ultra-narrow viewports.
-			break  # Remaining resources still represented in cards.
-		_box(pill, Color(0.09, 0.075, 0.065, 0.88), Color(0.45, 0.36, 0.25, 0.72), 1.2 * s, 9.0 * s)  # Dark resource pill.
+# Draws the separate navigation buttons and current resource balances over the map edge.
+func _draw_top_bar(layout: Dictionary, s: float) -> void:  # Compact navigation HUD, not a container around the map.
+	var nav_fs: int = maxi(10, int(round(20.0 * s)))  # Navigation caption size.
+	for item: Variant in layout["nav"] as Array:  # Draw each separate menu button.
+		var nav_item: Dictionary = item as Dictionary  # Button layout record.
+		var rect: Rect2 = nav_item["rect"] as Rect2  # Button rectangle.
+		var menu_id: String = str(nav_item["id"])  # Navigation id.
+		var active: int = int(menu_open == 1 and active_menu == menu_id)  # Active menu highlight.
+		var hovered: int = int(rect.has_point(_mouse_pos))  # Hover feedback.
+		var fill: Color = Color("76552b") if active == 1 else (Color("56412e") if hovered == 1 else Color("352a22"))  # Active, hover and idle fills.
+		_box(rect, fill, GOLD if active == 1 else Color("9a815e"), (2.0 if active == 1 else 1.2) * s, 9.0 * s)  # Separate floating button.
+		_text_centered(rect, str(nav_item["label"]), nav_fs, CREAM if active == 1 or hovered == 1 else Color("d7c5a7"))  # Navigation caption.
+	var fs: int = maxi(10, int(round(19.0 * s)))  # Resource text size.
+	for item: Variant in layout["pills"] as Array:  # Draw live balances in compact pills.
+		var pill_data: Dictionary = item as Dictionary  # Pill layout record.
+		var pill: Rect2 = pill_data["rect"] as Rect2  # Resource pill rectangle.
+		var resource_name: String = str(pill_data["name"])  # Resource id.
+		_box(pill, Color(0.085, 0.07, 0.06, 0.88), Color(0.45, 0.36, 0.25, 0.72), 1.2 * s, 9.0 * s)  # Dark translucent resource pill.
 		draw_circle(Vector2(pill.position.x + 13.0 * s, pill.position.y + pill.size.y * 0.5), maxf(2.0, 5.5 * s), RESOURCE_COLORS[resource_name] as Color)  # Coloured resource dot.
-		_text(Vector2(pill.position.x + 23.0 * s, pill.position.y + pill.size.y * 0.5 + float(fs) * 0.36), label, fs, CREAM)  # Balance text.
-		x += pill_width + 8.0 * s  # Advance to next resource pill.
+		_text(Vector2(pill.position.x + 23.0 * s, pill.position.y + pill.size.y * 0.5 + float(fs) * 0.36), str(pill_data["label"]), fs, CREAM)  # Current balance text.
 
 
 # Draws the right-side card browser panel with category tabs and visible cards.
 func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu.
 	var panel: Rect2 = layout["panel"] as Rect2  # Panel outer rectangle.
-	_box(panel, Color(0.090, 0.071, 0.058, 0.982), Color("b29362"), 2.0 * s, 14.0 * s)  # Parchment-dark panel body.
+	_box(panel, Color(0.090, 0.071, 0.058, 0.975), Color("b29362"), 2.0 * s, 14.0 * s)  # Ordinary drawer panel beside the map.
 	var title_fs: int = maxi(12, int(round(30.0 * s)))  # Header font size.
 	var inner: float = 16.0 * s  # Panel padding.
-	_text(Vector2(panel.position.x + inner + 6.0 * s, panel.position.y + 39.0 * s), "BUILDING CARDS", title_fs, CREAM)  # Menu title.
+	_text(Vector2(panel.position.x + inner + 6.0 * s, panel.position.y + 39.0 * s), _menu_title(), title_fs, CREAM)  # Current menu title.
 	var hint_fs: int = maxi(9, int(round(15.0 * s)))  # Small header hint font.
-	_text_right(panel.position.x + panel.size.x - inner - 6.0 * s, panel.position.y + 37.0 * s, "B / Esc to close", hint_fs, MUTED)  # Close shortcut.
+	_text_right(panel.position.x + panel.size.x - inner - 6.0 * s, panel.position.y + 37.0 * s, "Esc to close", hint_fs, MUTED)  # Close shortcut.
 	var tabs: Array[Rect2] = layout["tabs"] as Array[Rect2]  # Category tab rectangles.
 	var tab_fs: int = maxi(9, int(round(18.0 * s)))  # Tab text size.
-	for tab_index: int in range(CATEGORIES.size()):  # Draw each category tab.
+	for tab_index: int in range(tabs.size()):  # Draw building category tabs only when present.
 		var tab: Rect2 = tabs[tab_index]  # Current tab rectangle.
 		var active: int = int(tab_index == selected_category)  # Selected integer state.
 		var hover: int = int(tab.has_point(_mouse_pos))  # Hover integer state.
@@ -234,12 +307,15 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 		_text_centered(tab, CATEGORIES[tab_index], tab_fs, CREAM if active == 1 else Color("d4c4aa"))  # Category caption.
 	var cards: Array[Dictionary] = layout["cards"] as Array[Dictionary]  # Visible card entries.
 	for entry: Dictionary in cards:  # Draw every visible card.
-		_draw_card(entry, s)  # One individual building card.
+		if entry.has("definition"):  # Building menu shows one card per building definition.
+			_draw_card(entry, s)  # One individual building card.
+		else:  # Other menus show individual food, people or resource cards.
+			_draw_entry_card(entry, s)  # One individual information card.
 	var footer_y: float = panel.end.y - 14.0 * s  # Status line inside panel bottom.
 	if not _manager.status_message.is_empty():  # Feedback for locked/unaffordable clicks or save issues.
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _fit(_manager.status_message, maxi(8, int(round(15.0 * s))), panel.size.x - inner * 2.0), maxi(8, int(round(15.0 * s))), GOLD)  # Show latest message.
-	elif (layout["content"] as Rect2).end.y + float(layout["row_height"]) < panel.end.y - 34.0 * s:  # Hint about wheel browsing when room remains.
-		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), "Select an available card to place it on the map.", maxi(8, int(round(15.0 * s))), MUTED)  # Friendly instruction.
+	elif (layout["content"] as Rect2).end.y + float(layout["row_height"]) < panel.end.y - 34.0 * s:  # Hint about browsing when room remains.
+		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _menu_hint(), maxi(8, int(round(15.0 * s))), MUTED)  # Friendly instruction for active menu.
 
 
 # Draws one complete reusable building card with image, name, description, cost, size and unlock state.
@@ -283,6 +359,38 @@ func _draw_card(entry: Dictionary, s: float) -> void:  # Paint one card from cat
 		_text(Vector2(text_x, rect.end.y - 12.0 * s), "UNAVAILABLE  •  %s" % _missing_text(_manager.bank.missing_cost(def.cost)), status_fs, RED)  # Missing resource explanation.
 	else:  # Available card.
 		_text(Vector2(text_x, rect.end.y - 12.0 * s), "UNLOCKED  •  Available", status_fs, GREEN)  # Ready status.
+		_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 12.0 * s, "Place  >", status_fs, GOLD)  # Relevant action for an available building card.
+
+
+# Draws one individual food, person or resource card with its icon, details, quantity/status and action.
+func _draw_entry_card(entry: Dictionary, s: float) -> void:  # Paint one non-building element as its own card.
+	var info: MenuEntry = entry["entry"] as MenuEntry  # Card's reusable data definition.
+	var rect: Rect2 = entry["rect"] as Rect2  # Individual card rectangle.
+	var quantity: int = _entry_quantity(info)  # Live stock value or minus one for status-only entries.
+	var unavailable: int = int(not info.quantity_key.is_empty() and quantity <= 0)  # Out-of-stock resource card appearance.
+	var hover: int = int(rect.has_point(_mouse_pos))  # Hover state.
+	var selected: int = int(selected_entry_id == info.id)  # Previously inspected card highlight.
+	var border: Color = GOLD if hover == 1 or selected == 1 else (Color("8a7660") if unavailable == 0 else Color("5b5148"))  # Selection/hover/status border.
+	var fill: Color = (Color("3a2f25") if hover == 1 else CARD_BG) if unavailable == 0 else CARD_DISABLED  # Card fill by state.
+	_box(rect, fill, border, (2.2 if hover == 1 or selected == 1 else 1.4) * s, 9.0 * s)  # Rounded card frame only around this item.
+	var pad: float = 10.0 * s  # Inner card padding.
+	var icon_rect: Rect2 = Rect2(rect.position.x + pad, rect.position.y + pad, rect.size.x - pad * 2.0, 92.0 * s)  # Artwork area of this card.
+	_box(icon_rect, Color("1d2421") if unavailable == 0 else Color("1a1b1a"), Color(1.0, 0.93, 0.78, 0.1), 1.0 * s, 6.0 * s)  # Icon backdrop.
+	MenuArt.draw_icon(self, icon_rect.get_center(), minf(icon_rect.size.y * 0.82, icon_rect.size.x * 0.34), info.icon, info.tint, 1.0 if unavailable == 0 else 0.6)  # Draw this entry's unique icon.
+	var text_x: float = rect.position.x + pad + 2.0 * s  # Left text baseline anchor.
+	var text_width: float = rect.size.x - pad * 2.0 - 4.0 * s  # Inner text width.
+	var name_fs: int = maxi(10, int(round(23.0 * s)))  # Card title size.
+	_text(Vector2(text_x, icon_rect.end.y + 24.0 * s), _fit(info.display_name, name_fs, text_width), name_fs, CREAM if unavailable == 0 else Color("b8ada0"))  # Entry name.
+	var desc_fs: int = maxi(8, int(round(14.5 * s)))  # Description text size.
+	var desc_lines: PackedStringArray = _wrap_lines(info.description, desc_fs, text_width, 2)  # At most two description lines.
+	for line_index: int in range(desc_lines.size()):  # Draw wrapped description.
+		_text(Vector2(text_x, icon_rect.end.y + 45.0 * s + float(line_index) * 17.0 * s), desc_lines[line_index], desc_fs, MUTED if unavailable == 0 else Color("8d8378"))  # One description line.
+	var divider_y: float = rect.end.y - 55.0 * s  # Divider above value/action row.
+	draw_line(Vector2(text_x, divider_y), Vector2(rect.end.x - pad - 2.0 * s, divider_y), Color(1.0, 0.9, 0.75, 0.12), maxf(1.0, s))  # Subtle divider.
+	var footer_fs: int = maxi(8, int(round(15.0 * s)))  # Footer font size.
+	var value_color: Color = (GREEN if quantity > 0 else RED) if not info.quantity_key.is_empty() else Color("d6bd8f")  # Stock/status colour.
+	_text(Vector2(text_x, rect.end.y - 15.0 * s), _fit(_entry_status(info), footer_fs, text_width * 0.67), footer_fs, value_color)  # Live stock or status.
+	_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 15.0 * s, info.action_label + "  >", footer_fs, GOLD if unavailable == 0 else MUTED)  # Relevant action caption.
 
 
 # Draws live placement controls, rotation, snapped footprint and validity feedback.
@@ -389,3 +497,50 @@ func _missing_text(missing: Dictionary) -> String:  # Short explanation of what 
 		if missing.has(resource_name):  # Include each shortfall.
 			parts.append("Need %d %s" % [int(missing[resource_name]), resource_name])  # Format missing amount.
 	return ", ".join(parts) if parts.size() <= 1 else "Need " + _cost_text(missing)  # Compact shortfall.
+
+
+# Returns the display title for the currently selected separate menu.
+func _menu_title() -> String:  # Header labels distinguish the navigation destinations.
+	match active_menu:  # Choose wording for the active drawer only.
+		"food":  # Food inventory menu.
+			return "FOOD SUPPLIES"  # Food title.
+		"people":  # Settlement roster menu.
+			return "PEOPLE"  # People title.
+		"resources":  # Treasury and material stores.
+			return "RESOURCES"  # Resources title.
+		_:  # Buildings menu.
+			return "BUILDING CARDS"  # Building title.
+
+
+# Returns the footer guidance for the currently selected menu.
+func _menu_hint() -> String:  # Helpful navigation instruction without affecting game state.
+	match active_menu:  # Context-specific guidance.
+		"food":  # Food menu hint.
+			return "Inspect individual foods and see what is in storage."  # Explain food cards.
+		"people":  # People menu hint.
+			return "Inspect individual people in the settlement roster."  # Explain people cards.
+		"resources":  # Resources menu hint.
+			return "Inspect each stored resource and treasury balance."  # Explain resource cards.
+		_:  # Buildings menu hint.
+			return "Select an available building card to place it on the map."  # Explain building placement.
+
+
+# Reads a live stock quantity for an entry or returns minus one when status-only.
+func _entry_quantity(info: MenuEntry) -> int:  # Bind informational cards to current bank values.
+	if info.quantity_key.is_empty():  # Status-only card has no numeric quantity.
+		return -1  # Distinguish static status from a zero stock value.
+	return int(_manager.bank.resources.get(info.quantity_key, 0))  # Read current settlement balance.
+
+
+# Formats the footer status for a food, person or resource card.
+func _entry_status(info: MenuEntry) -> String:  # Readable live stock or authored status text.
+	if not info.quantity_key.is_empty():  # Dynamic resource quantity.
+		return "%s: %d" % [info.quantity_label, _entry_quantity(info)]  # Show current balance with wording.
+	return info.status_text if not info.status_text.is_empty() else "No details"  # Show authored status for people and future foods.
+
+
+# Builds the inspection feedback shown after clicking an individual entry card.
+func _entry_detail(info: MenuEntry) -> String:  # Include live quantity in selected-card feedback.
+	if info.quantity_key.is_empty():  # Static detail is already complete.
+		return info.detail  # Return authored explanation.
+	return "%s %s: %d." % [info.detail, info.quantity_label, _entry_quantity(info)]  # Append current stock to description.
