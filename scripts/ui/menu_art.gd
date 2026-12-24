@@ -103,9 +103,34 @@ static func draw_icon(canvas: CanvasItem, center: Vector2, box: float, icon: Str
 				_circle(canvas, center, Vector2(0, -r * 0.2), r * 0.05, dark, opacity)  # Right eye accent.
 				_line(canvas, center, Vector2(-r * 0.24, r * 0.26), Vector2(r * 0.24, r * 0.26), light, r * 0.075, opacity)  # Cross horizontal arm.
 				_line(canvas, center, Vector2(-r * 0.06, r * 0.15), Vector2(-r * 0.06, r * 0.46), light, r * 0.075, opacity)  # Cross vertical arm.
-			else:  # Guard helm and blue surcoat.
+			elif icon == "guard":  # Guard helm and red surcoat.
 				_poly(canvas, center, [Vector2(-r * 0.33, -r * 0.18), Vector2(-r * 0.23, -r * 0.48), Vector2(r * 0.23, -r * 0.48), Vector2(r * 0.33, -r * 0.18)], Color("9ba9b3"), opacity)  # Steel helmet.
 				_line(canvas, center, Vector2(-r * 0.32, -r * 0.17), Vector2(r * 0.32, -r * 0.17), dark, r * 0.085, opacity)  # Helmet nose guard.
 				_line(canvas, center, Vector2(0, -r * 0.35), Vector2(0, r * 0.04), Color("5e7180"), r * 0.075, opacity)  # Helmet centre ridge.
 				_poly(canvas, center, [Vector2(-r * 0.12, r * 0.14), Vector2(r * 0.12, r * 0.14), Vector2(r * 0.18, r * 0.6), Vector2(-r * 0.18, r * 0.6)], Color("8e3c39"), opacity)  # Red guard tabard.
 				_circle(canvas, center, Vector2(0, r * 0.38), r * 0.055, Color("d9ad56"), opacity)  # Gold tabard emblem.
+			elif icon == "spearman":  # Foot soldier with kettle helm and upright spear.
+				_circle(canvas, center, Vector2(0, -r * 0.38), r * 0.37, Color("8c9aa4"), opacity)  # Wide kettle helmet brim.
+				_poly(canvas, center, [Vector2(-r * 0.24, -r * 0.4), Vector2(-r * 0.14, -r * 0.63), Vector2(r * 0.14, -r * 0.63), Vector2(r * 0.24, -r * 0.4)], Color("a8b6c0"), opacity)  # Raised helmet crown.
+				_line(canvas, center, Vector2(-r * 0.35, -r * 0.38), Vector2(r * 0.35, -r * 0.38), dark, r * 0.075, opacity)  # Helmet rim.
+				_circle(canvas, center, Vector2(-r * 0.34, r * 0.38), r * 0.2, Color("748286"), opacity)  # Round shield boss.
+				_circle(canvas, center, Vector2(-r * 0.34, r * 0.38), r * 0.1, Color("c0a264"), opacity)  # Shield boss center.
+				_line(canvas, center, Vector2(r * 0.46, r * 0.68), Vector2(r * 0.46, -r * 0.68), Color("8a623e"), r * 0.065, opacity)  # Wooden spear shaft.
+				_poly(canvas, center, [Vector2(r * 0.46, -r * 0.76), Vector2(r * 0.39, -r * 0.5), Vector2(r * 0.46, -r * 0.55), Vector2(r * 0.53, -r * 0.5)], Color("c8d2d8"), opacity)  # Spearhead.
+				_line(canvas, center, Vector2(-r * 0.12, r * 0.22), Vector2(r * 0.18, r * 0.22), Color("d0b887"), r * 0.07, opacity)  # Leather strap.
+			elif icon == "archer":  # Green-hooded archer with a drawn yew bow.
+				_circle(canvas, center, Vector2(0, -r * 0.34), r * 0.36, Color("5f7e56"), opacity)  # Pointed archer hood brim.
+				_poly(canvas, center, [Vector2(-r * 0.24, -r * 0.36), Vector2(-r * 0.05, -r * 0.68), Vector2(r * 0.12, -r * 0.55), Vector2(r * 0.24, -r * 0.36)], Color("78996a"), opacity)  # Folded green cap.
+				_line(canvas, center, Vector2(-r * 0.33, -r * 0.33), Vector2(r * 0.33, -r * 0.33), dark, r * 0.07, opacity)  # Hood band.
+				canvas.draw_arc(center + Vector2(r * 0.37, 0.0), r * 0.48, -PI * 0.48, PI * 0.48, 18, _fade(Color("d2a35f"), opacity), maxf(1.2, r * 0.07), 1)  # Curved yew bow.
+				_line(canvas, center, Vector2(r * 0.37, -r * 0.48), Vector2(r * 0.37, r * 0.48), light, r * 0.035, opacity)  # Bow string.
+				_line(canvas, center, Vector2(r * 0.37, 0.0), Vector2(-r * 0.2, 0.0), Color("a37b4c"), r * 0.05, opacity)  # Arrow shaft and quiver detail.
+				_circle(canvas, center, Vector2(-r * 0.38, r * 0.36), r * 0.14, Color("8d6a42"), opacity)  # Hip quiver.
+			else:  # Mounted knight with great helm and armoured mantle.
+				_poly(canvas, center, [Vector2(-r * 0.55, r * 0.62), Vector2(-r * 0.4, r * 0.2), Vector2(-r * 0.15, r * 0.12), Vector2(r * 0.15, r * 0.12), Vector2(r * 0.4, r * 0.2), Vector2(r * 0.55, r * 0.62)], Color("77818e"), opacity)  # Steel pauldrons.
+				_circle(canvas, center, Vector2(0, -r * 0.2), r * 0.31, Color("aeb7bf"), opacity)  # Great helm.
+				_line(canvas, center, Vector2(0, -r * 0.5), Vector2(0, r * 0.02), dark, r * 0.075, opacity)  # Visor ridge.
+				_line(canvas, center, Vector2(-r * 0.24, -r * 0.21), Vector2(r * 0.24, -r * 0.21), dark, r * 0.085, opacity)  # Eye slit.
+				_poly(canvas, center, [Vector2(-r * 0.11, -r * 0.48), Vector2(-r * 0.28, -r * 0.78), Vector2(r * 0.1, -r * 0.64), Vector2(r * 0.22, -r * 0.48)], Color("a94a3f"), opacity)  # Crimson helmet plume.
+				_line(canvas, center, Vector2(-r * 0.18, r * 0.21), Vector2(r * 0.18, r * 0.21), Color("d9ad56"), r * 0.07, opacity)  # Gold breastplate trim.
+				_circle(canvas, center, Vector2(0, r * 0.38), r * 0.075, Color("d9ad56"), opacity)  # Breastplate emblem.

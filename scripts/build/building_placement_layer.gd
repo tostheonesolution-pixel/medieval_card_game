@@ -34,14 +34,25 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		var definition: BuildingDefinition = _manager.catalog.get_by_id(plot.definition_id)  # Resolve reusable building art and footprint data.
 		if definition == null:  # Ignore unknown future/corrupt definitions safely.
 			continue  # Leave the rest of the world renderable.
-		var center: Vector2 = origin + (Vector2(plot.grid_x, plot.grid_y) + Vector2(definition.size) * 0.5) * grid  # World center of the unrotated footprint.
-		BuildingArt.draw_building(self, center, Vector2(definition.size) * grid, definition.style, plot.rotation, 1.0, definition.roof_color, definition.wall_color)  # Render the top-down building illustration.
-	if _manager.placement_active == 1 and _manager.selected_definition != null:  # Draw the mouse-attached ghost when a card is selected.
-		var selected: BuildingDefinition = _manager.selected_definition  # Read the selected catalog definition.
-		var cells: Vector2i = _manager.get_rotated_cells(selected, _manager.rotation)  # Rotated footprint width and height in cells.
-		var footprint: Vector2 = Vector2(cells) * grid  # Rotated world footprint.
+		var placed_cells: Vector2i = _manager.get_rotated_cells(definition, plot.rotation)  # Oriented footprint dimensions.
+		var center: Vector2 = origin + (Vector2(plot.grid_x, plot.grid_y) + Vector2(placed_cells) * 0.5) * grid  # World center of the occupied footprint.
+		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0)  # Individual building card on the map.
+	for item: Variant in _manager.deployed.values():  # Draw every persistent person, food, and unit card.
+		var entity: PlacedEntity = item as PlacedEntity  # Typed deployed card record.
+		var entry: MenuEntry = _manager.menu_catalog.get_by_id(entity.entry_id)  # Resolve card icon, tint, name and footprint.
+		if entry == null:  # Ignore unknown future entries safely.
+			continue  # Leave other cards renderable.
+		var entity_center: Vector2 = origin + (Vector2(entity.grid_x, entity.grid_y) + Vector2(entry.grid_size) * 0.5) * grid  # World center of deployed entity footprint.
+		WorldEntityArt.draw_entry_card(self, entity_center, Vector2(entry.grid_size) * grid, entry, 1.0)  # Individual people, food, or unit card on map.
+	if _manager.placement_active == 1 and (_manager.selected_definition != null or _manager.selected_entry != null):  # Draw the mouse-attached card ghost.
+		var preview_kind: String = _manager.placement_kind  # Active building or entry placement path.
+		var cells: Vector2i = _manager.get_active_cells()  # Oriented active footprint in grid cells.
+		var footprint: Vector2 = Vector2(cells) * grid  # World footprint of the selected card.
 		var preview_center: Vector2 = origin + (Vector2(_manager.preview_grid) + Vector2(cells) * 0.5) * grid  # Snapped footprint center in world space.
-		BuildingArt.draw_building(self, preview_center, Vector2(selected.size) * grid, selected.style, _manager.rotation, 0.70, selected.roof_color, selected.wall_color)  # Translucent building preview follows the snapped mouse cell.
+		if preview_kind == "entry":  # Person, food, or unit card preview.
+			WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, 0.70)  # Translucent entry card ghost.
+		else:  # Building card preview.
+			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, 0.70)  # Translucent building card ghost.
 		var valid_state: int = _manager.preview_valid  # Read integer placement validity.
 		var tint: Color = Color(0.25, 0.90, 0.45, 0.27) if valid_state == 1 else Color(0.95, 0.22, 0.20, 0.34)  # Green means valid and red means invalid.
 		var border: Color = Color(0.50, 1.0, 0.63, 0.96) if valid_state == 1 else Color(1.0, 0.36, 0.32, 0.98)  # Strong outline communicates validity.

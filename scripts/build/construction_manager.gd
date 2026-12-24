@@ -14,9 +14,12 @@ var menu_catalog: MenuCatalog = null  # Reusable food, people and resource card 
 var bank: BankState = null  # Persistent economy for construction resources.
 var save_store: GameSaveStore = null  # Documents/My Games save backend with test override support.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
+var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
 var placement_active: int = 0  # Integer one while a selected card is awaiting map placement.
 var selected_definition: BuildingDefinition = null  # Definition currently being previewed.
+var selected_entry: MenuEntry = null  # Placeable person, food, or unit card currently being previewed.
+var placement_kind: String = ""  # building or entry while placement is active.
 var rotation: int = 0  # Clockwise quarter turns applied to the preview footprint.
 var preview_grid: Vector2i = Vector2i.ZERO  # Snapped top-left grid coordinate of the preview.
 var preview_valid: int = 0  # Integer one for green valid placement, zero for red invalid placement.
@@ -27,6 +30,7 @@ var _fields: TerrainFields = null  # Read-only reference to existing generated t
 var _hydrology: TerrainHydrology = null  # Read-only reference to existing generated river coverage.
 var _attached: int = 0  # Integer one after the construction layer is live.
 var _next_uid: int = 1  # Monotonic suffix for newly placed building ids.
+var _next_entity_uid: int = 1  # Monotonic suffix for newly placed non-building card ids.
 var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space mouse target used for rotation refresh.
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
@@ -61,10 +65,14 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	bank = BankState.new()  # Start with a clean economy before loading saved values.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
+	deployed.clear()  # Clear placed people, food, and units first.
 	occupancy.clear()  # Clear occupied-cell index first.
 	_next_uid = 1  # Reset instance id counter for deterministic new uids.
+	_next_entity_uid = 1  # Reset card entity id counter.
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
+	selected_entry = null  # Start with no selected non-building item.
+	placement_kind = ""  # Start outside both placement types.
 	rotation = 0  # Reset preview rotation.
 	preview_valid = 0  # Clear old validity state.
 	preview_reason = ""  # Clear old reason text.
@@ -106,7 +114,7 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 
 # Advances the snapped transparent preview under the real mouse while placement is active.
 func _process(_delta: float) -> void:  # Update preview target every rendered frame.
-	if _attached == 0 or placement_active == 0 or selected_definition == null or camera == null:  # Skip when not placing.
+	if _attached == 0 or placement_active == 0 or (selected_definition == null and selected_entry == null) or camera == null:  # Skip when not placing.
 		return  # Nothing to update outside placement mode.
 	update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
 
@@ -157,6 +165,8 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 		_refresh_visuals()  # Refresh unavailable feedback.
 		return 0  # Selection denied.
 	selected_definition = definition  # Store selected definition.
+	selected_entry = null  # Building placement never mixes with entry state.
+	placement_kind = "building"  # Select building placement path.
 	placement_active = 1  # Enter placement mode.
 	rotation = 0  # Start in authored orientation.
 	status_message = ""  # Clear old feedback when starting fresh placement.
@@ -166,10 +176,44 @@ func select_building(id: String) -> int:  # Begin placing a catalog building whe
 	return 1  # Selection succeeded.
 
 
+# Selects an affordable placeable person, food item, or unit and enters card placement mode.
+func select_entry(id: String) -> int:  # Begin placing a non-building catalog card.
+	if _attached == 0:  # Reject before world attachment.
+		return 0  # No selection occurred.
+	var entry: MenuEntry = menu_catalog.get_by_id(id) if menu_catalog != null else null  # Resolve data-driven entry.
+	if entry == null or entry.placeable == 0:  # Only placeable entries can enter map placement.
+		return 0  # Inspection-only resources stay in their menu.
+	if bank.can_afford(entry.cost) == 0:  # Check resources before entering placement.
+		status_message = "Cannot afford %s" % entry.display_name  # Explain the shortage.
+		_refresh_visuals()  # Refresh unavailable card feedback.
+		return 0  # Selection denied.
+	selected_entry = entry  # Store chosen person, food, or unit definition.
+	selected_definition = null  # No building is selected.
+	placement_kind = "entry"  # Select entry placement path.
+	placement_active = 1  # Enter map placement mode.
+	rotation = 0  # Card tokens keep authored orientation.
+	status_message = ""  # Clear old feedback.
+	preview_grid = Vector2i.ZERO  # Reset preview coordinate.
+	update_preview_at_world(camera.get_global_mouse_position())  # Immediately preview under the mouse.
+	_refresh_visuals()  # Show grid and translucent card ghost.
+	return 1  # Selection succeeded.
+
+
+# Returns the active footprint in grid cells for either placement type.
+func get_active_cells() -> Vector2i:  # Shared footprint lookup for preview and layer rendering.
+	if selected_definition != null:  # Building footprints rotate with R.
+		return get_rotated_cells(selected_definition, rotation)  # Return oriented building footprint.
+	if selected_entry != null:  # People, food and unit cards use fixed cell footprint.
+		return selected_entry.grid_size  # Return entry footprint.
+	return Vector2i.ZERO  # No active placement.
+
+
 # Leaves placement mode and clears the transparent preview.
 func cancel_placement() -> void:  # Right-click or Escape cancellation path.
 	placement_active = 0  # Leave placement mode.
 	selected_definition = null  # Deselect current building.
+	selected_entry = null  # Deselect current entry card.
+	placement_kind = ""  # Clear placement type.
 	preview_valid = 0  # Clear validity flag.
 	preview_reason = ""  # Clear reason text.
 	status_message = ""  # Clear previous feedback.
@@ -194,12 +238,12 @@ func snap_to_grid(world_position: Vector2, cells: Vector2i) -> Vector2i:  # Conv
 
 # Updates the preview position, validity colour and feedback for a world-space cursor target.
 func update_preview_at_world(world_position: Vector2) -> void:  # Follow the cursor with snapping and validation.
-	if _attached == 0 or placement_active == 0 or selected_definition == null:  # Skip inactive placement.
+	if _attached == 0 or placement_active == 0 or (selected_definition == null and selected_entry == null):  # Skip inactive placement.
 		return  # Nothing to preview.
 	_cursor_world = world_position  # Remember target for rotation updates.
-	var cells: Vector2i = get_rotated_cells(selected_definition, rotation)  # Compute oriented footprint.
+	var cells: Vector2i = get_active_cells()  # Compute oriented building or entry footprint.
 	preview_grid = snap_to_grid(world_position, cells)  # Snap top-left cell to existing 32-unit grid.
-	var verdict: Dictionary = evaluate_placement(selected_definition, preview_grid.x, preview_grid.y, rotation)  # Validate full site and economy.
+	var verdict: Dictionary = evaluate_entry_placement(selected_entry, preview_grid.x, preview_grid.y) if selected_entry != null else evaluate_placement(selected_definition, preview_grid.x, preview_grid.y, rotation)  # Validate active kind against site and economy.
 	preview_valid = int(verdict["valid"])  # Store integer one valid or zero invalid.
 	preview_reason = str(verdict["reason"])  # Store readable invalidity explanation.
 	if _layer != null:  # Keep layer access null-safe.
@@ -221,9 +265,26 @@ func evaluate_placement(definition: BuildingDefinition, grid_x: int, grid_y: int
 	return {"valid": 1, "reason": ""}  # Placement is valid.
 
 
+# Evaluates a non-building card placement including bounds, overlap, terrain and cost.
+func evaluate_entry_placement(entry: MenuEntry, grid_x: int, grid_y: int) -> Dictionary:  # Validate one person, food, or unit card.
+	if entry == null:  # Missing definition is invalid.
+		return {"valid": 0, "reason": "No item selected"}  # Return readable rejection.
+	var site_reason: String = evaluate_site_cells(entry.grid_size, grid_x, grid_y)  # Validate footprint against existing map and occupancy.
+	if not site_reason.is_empty():  # Return first physical site problem.
+		return {"valid": 0, "reason": site_reason}  # Invalid site result.
+	if bank.can_afford(entry.cost) == 0:  # Check deployment resources before showing green.
+		return {"valid": 0, "reason": "Not enough resources"}  # Affordability rejection.
+	return {"valid": 1, "reason": ""}  # Placement is valid.
+
+
 # Checks map bounds, overlapping buildings and buildable terrain without checking cost.
 func evaluate_site(definition: BuildingDefinition, grid_x: int, grid_y: int, turns: int) -> String:  # Validate physical site only.
 	var cells: Vector2i = get_rotated_cells(definition, turns)  # Oriented footprint dimensions.
+	return evaluate_site_cells(cells, grid_x, grid_y)  # Delegate shared physical validation.
+
+
+# Checks a footprint in cells for map bounds, occupied cells and terrain.
+func evaluate_site_cells(cells: Vector2i, grid_x: int, grid_y: int) -> String:  # Shared physical placement validation.
 	if grid_x < 0 or grid_y < 0 or grid_x + cells.x > ISLAND_GRID_CELLS or grid_y + cells.y > ISLAND_GRID_CELLS:  # Generated island map bounds.
 		return "Outside the map"  # Reject placement outside existing map.
 	for dy: int in range(cells.y):  # Visit every occupied row.
@@ -259,6 +320,8 @@ func _terrain_is_buildable(grid_x: int, grid_y: int, cells: Vector2i) -> int:  #
 
 # Confirms the current preview, deducts resources only on success and persists the placed building.
 func confirm_placement() -> int:  # Left-click build confirmation path.
+	if _attached == 1 and placement_active == 1 and selected_entry != null:  # Non-building card placement path.
+		return _confirm_entry_placement()  # Place the person, food, or unit card.
 	if _attached == 0 or placement_active == 0 or selected_definition == null:  # Require active preview.
 		return 0  # Nothing confirmed.
 	var definition: BuildingDefinition = selected_definition  # Keep selected definition during state transition.
@@ -275,6 +338,7 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 	status_message = "Built %s" % definition.display_name  # Positive construction feedback.
 	placement_active = 0  # Leave placement mode after one successful building.
 	selected_definition = null  # Clear selected card.
+	placement_kind = ""  # Return to idle placement type.
 	preview_valid = 0  # Clear preview validity.
 	preview_reason = ""  # Clear preview reason.
 	save_state()  # Persist bank and every placed building in real time.
@@ -282,10 +346,41 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 	return 1  # Placement succeeded.
 
 
+# Confirms a placeable person, food, or unit card and persists it on the independent map.
+func _confirm_entry_placement() -> int:  # Place one non-building card.
+	var entry: MenuEntry = selected_entry  # Keep entry during state transition.
+	var verdict: Dictionary = evaluate_entry_placement(entry, preview_grid.x, preview_grid.y)  # Revalidate site and resources at click time.
+	if int(verdict["valid"]) == 0:  # Reject invalid card placement.
+		status_message = "Cannot place: %s" % str(verdict["reason"])  # Explain failure.
+		preview_valid = 0  # Keep preview red.
+		preview_reason = str(verdict["reason"])  # Store reason.
+		_refresh_visuals()  # Refresh feedback.
+		return 0  # Do not spend resources.
+	var entity: PlacedEntity = PlacedEntity.new({"uid": _make_entity_uid(), "entry_id": entry.id, "category": entry.menu_id, "grid_x": preview_grid.x, "grid_y": preview_grid.y})  # Create persistent card record.
+	_commit_entity(entity)  # Occupy its cells and register the visible card.
+	bank.deduct(entry.cost)  # Spend deployment resources only after successful placement.
+	status_message = "Placed %s" % entry.display_name  # Positive placement feedback.
+	placement_active = 0  # Leave placement mode after one placement.
+	selected_entry = null  # Clear selected entry.
+	placement_kind = ""  # Return to idle placement type.
+	preview_valid = 0  # Clear preview validity.
+	preview_reason = ""  # Clear preview reason.
+	save_state()  # Persist bank, buildings and deployed cards.
+	_refresh_visuals()  # Show placed card and updated resource balances.
+	return 1  # Placement succeeded.
+
+
 # Generates the next unique instance identifier.
 func _make_uid() -> String:  # Create persistent placed-building id.
 	var uid: String = "building_%04d" % _next_uid  # Readable zero-padded identifier.
 	_next_uid += 1  # Advance counter for next placement.
+	return uid  # Return unique id.
+
+
+# Generates the next unique identifier for a placed person, food, or unit card.
+func _make_entity_uid() -> String:  # Create persistent entry instance id.
+	var uid: String = "entity_%04d" % _next_entity_uid  # Readable zero-padded card identifier.
+	_next_entity_uid += 1  # Advance counter for next placement.
 	return uid  # Return unique id.
 
 
@@ -301,6 +396,19 @@ func _commit_plot(plot: PlacedBuilding) -> void:  # Register a placed building a
 	_next_uid = maxi(_next_uid, numeric_suffix + 1)  # Never reuse a restored id.
 
 
+# Adds one placed non-building card to the deployed and occupancy indexes.
+func _commit_entity(entity: PlacedEntity) -> void:  # Register a person, food, or unit card.
+	var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve icon, name and footprint.
+	if entry == null:  # Safety for unknown future entries.
+		return  # Nothing to register.
+	deployed[entity.uid] = entity  # Index card for O(1) rendering.
+	for dy: int in range(entry.grid_size.y):  # Mark every occupied row.
+		for dx: int in range(entry.grid_size.x):  # Mark every occupied column.
+			occupancy[Vector2i(entity.grid_x + dx, entity.grid_y + dy)] = entity.uid  # Share occupancy with buildings to prevent overlap.
+	var numeric_suffix: int = int(entity.uid.get_slice("_", 1)) if entity.uid.begins_with("entity_") else 0  # Derive numeric id suffix.
+	_next_entity_uid = maxi(_next_entity_uid, numeric_suffix + 1)  # Never reuse restored ids.
+
+
 # Serializes bank and all placed buildings through the cross-platform save store.
 func save_state() -> int:  # Save every construction change immediately.
 	if save_store == null or bank == null:  # Avoid saving before attachment.
@@ -308,7 +416,10 @@ func save_state() -> int:  # Save every construction change immediately.
 	var rows: Array = []  # JSON array of placed building objects.
 	for item: Variant in placed.values():  # Preserve live placed buildings.
 		rows.append((item as PlacedBuilding).to_save_data())  # Append serializable instance data.
-	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows})  # Write atomically to Documents/My Games path.
+	var entity_rows: Array = []  # JSON array of placed people, food, and unit cards.
+	for item: Variant in deployed.values():  # Preserve deployed individual cards.
+		entity_rows.append((item as PlacedEntity).to_save_data())  # Append serializable entity data.
+	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows})  # Write buildings and deployed cards atomically.
 	if saved == 0:  # Surface persistence failure without discarding the placed building.
 		status_message = "Warning: save file could not be written"  # Tell the player.
 	return saved  # Return persistence result.
@@ -330,16 +441,29 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 			continue  # Preserve valid records only.
 		if evaluate_site(definition, plot.grid_x, plot.grid_y, plot.rotation) == "":  # Validate bounds, overlap and terrain against existing map.
 			_commit_plot(plot)  # Restore visible building and occupancy.
+	var entity_rows: Array = data.get("placed_entries", []) as Array  # Read optional deployed card array for backward compatibility.
+	for raw: Variant in entity_rows:  # Restore every saved person, food, and unit card.
+		if not (raw is Dictionary):  # Ignore malformed rows.
+			continue  # Keep loading remaining cards.
+		var entity: PlacedEntity = PlacedEntity.new(raw as Dictionary)  # Build persistent card record.
+		var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve its data-driven definition.
+		if entry == null or entry.placeable == 0 or evaluate_site_cells(entry.grid_size, entity.grid_x, entity.grid_y) != "":  # Skip unknown entries or now-invalid locations.
+			continue  # Preserve valid placed cards only.
+		_commit_entity(entity)  # Restore individual map card and occupied cells.
 
 
 # Reloads persisted state into the live attached world (used for save/load verification).
 func reload_from_disk() -> void:  # Rebuild runtime construction state from saved JSON.
 	placed.clear()  # Clear visual/runtime placement state first.
+	deployed.clear()  # Clear deployed people, food, and unit cards.
 	occupancy.clear()  # Clear occupancy index.
 	placement_active = 0  # Cancel any active placement.
 	selected_definition = null  # Clear selection.
+	selected_entry = null  # Clear entry selection.
+	placement_kind = ""  # Clear placement type.
 	bank.reset_starting()  # Clear old economy before restoring.
 	_next_uid = 1  # Reset id allocator before restore.
+	_next_entity_uid = 1  # Reset entity id allocator.
 	_load_persisted_state()  # Reload saved bank and buildings.
 	_refresh_visuals()  # Redraw restored buildings and cards.
 
@@ -359,4 +483,4 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "selected_id": selected_definition.id if selected_definition != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.

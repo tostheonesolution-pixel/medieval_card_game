@@ -45,3 +45,11 @@ func get_for_category(category: String) -> Array[BuildingDefinition]:  # Filter 
 # Returns the number of definitions in the starter catalog.
 func count() -> int:  # Expose catalog size for diagnostics and tests.
 	return _all.size()  # Count all registered definitions.
+
+
+# Returns every building definition in catalog order for the unified Build Menu.
+func get_all() -> Array[BuildingDefinition]:  # Non-mutating ordered copy of the full construction library.
+	var result: Array[BuildingDefinition] = []  # Fresh typed result buffer.
+	for definition: BuildingDefinition in _all:  # Preserve authored catalog order.
+		result.append(definition)  # Append reusable definition pointer.
+	return result  # Return caller-safe ordered list.

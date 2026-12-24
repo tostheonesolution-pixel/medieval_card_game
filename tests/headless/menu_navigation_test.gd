@@ -1,15 +1,15 @@
-extends SceneTree  # Regression for independent full-screen map, separate menus, and individual element cards.
+extends SceneTree  # Regression for normal Build Menu, four categories, and placeable element cards.
 
 var _checks: int = 0  # Completed assertions.
 var _failures: int = 0  # Failed assertions.
-var _world: WorldRoot = null  # Independent generated map.
-var _manager: ConstructionManager = null  # Isolated construction/menu controller.
-var _hud: BuildingHud = null  # Full-screen transparent navigation HUD.
+var _world: WorldRoot = null  # Independent full-screen world.
+var _manager: ConstructionManager = null  # Isolated construction and card controller.
+var _hud: BuildingHud = null  # Normal navigation menu overlay.
 
 
-# Defers asynchronous verification until the SceneTree root exists.
-func _init() -> void:  # SceneTree entry callback.
-	call_deferred("_run_all")  # Run after initialization.
+# Defers asynchronous verification until the root viewport exists.
+func _init() -> void:  # SceneTree callback.
+	call_deferred("_run_all")  # Run once after initialization.
 
 
 # Records one named integer expectation.
@@ -17,161 +17,182 @@ func _check(state: int, label: String) -> void:  # Count pass/fail without abort
 	_checks += 1  # Count assertion.
 	if state == 0:  # Zero marks failure.
 		_failures += 1  # Count failure.
-		print("[FAIL] ", label)  # Print exact failure.
+		print("[FAIL] ", label)  # Print exact failed expectation.
 
 
-# Returns whether an inner rectangle is contained by an outer rectangle.
+# Returns whether an inner rectangle fits in an outer rectangle.
 func _inside(inner: Rect2, outer: Rect2) -> int:  # Tolerance-aware containment.
 	return int(inner.position.x >= outer.position.x - 0.01 and inner.position.y >= outer.position.y - 0.01 and inner.end.x <= outer.end.x + 0.01 and inner.end.y <= outer.end.y + 0.01)  # Compare all edges.
 
 
-# Sends one mouse click to the HUD at a viewport-space point.
-func _click(position: Vector2, button_index: MouseButton = MOUSE_BUTTON_LEFT) -> void:  # Drive actual HUD hit testing in headless mode.
+# Clicks one HUD-space point through the actual input handler.
+func _click(position: Vector2) -> void:  # Real headless hit testing.
 	var motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Hover first.
-	motion.position = position  # Same location as click.
+	motion.position = position  # Match click point.
 	_hud._input(motion)  # Update hover.
-	for press_step: int in range(2):  # Press then release.
-		var button: InputEventMouseButton = InputEventMouseButton.new()  # Allocate pointer event.
-		button.position = position  # Match hover position.
-		button.button_index = button_index  # Requested mouse button.
-		button.pressed = press_step == 0  # First event presses, second releases.
-		_hud._input(button)  # Feed through real HUD input handler.
+	for step: int in range(2):  # Press and release.
+		var button: InputEventMouseButton = InputEventMouseButton.new()  # Allocate mouse event.
+		button.position = position  # Same screen point.
+		button.button_index = MOUSE_BUTTON_LEFT  # Primary click.
+		button.pressed = step == 0  # First presses, second releases.
+		_hud._input(button)  # Route through real HUD input.
 
 
-# Creates a pressed keyboard event for HUD shortcuts.
-func _key(code: Key) -> InputEventKey:  # Helper for hotkey verification.
-	var event: InputEventKey = InputEventKey.new()  # Allocate key event.
-	event.keycode = code  # Assign logical key.
-	event.pressed = 1 == 1  # Active press.
+# Builds a pressed keyboard event.
+func _key(code: Key) -> InputEventKey:  # Keyboard shortcut helper.
+	var event: InputEventKey = InputEventKey.new()  # Allocate event.
+	event.keycode = code  # Set logical key.
+	event.pressed = 1 == 1  # Mark active press.
 	return event  # Return event.
 
 
-# Returns card entry ids visible in the current menu layout.
-func _visible_entry_ids() -> Array[String]:  # Inspect non-building card identities without UI internals.
-	var ids: Array[String] = []  # Result ids.
+# Returns visible non-building card ids in layout order.
+func _entry_ids() -> Array[String]:  # Inspect card contents.
+	var ids: Array[String] = []  # Result list.
 	for card: Dictionary in _hud._layout()["cards"] as Array:  # Walk visible cards.
-		if card.has("entry"):  # Non-building entry card.
-			ids.append((card["entry"] as MenuEntry).id)  # Collect stable id.
-	return ids  # Return ids for expectations.
+		if card.has("entry"):  # Non-building card.
+			ids.append((card["entry"] as MenuEntry).id)  # Collect id.
+	return ids  # Return ids.
 
 
-# Verifies map independence, separate navigation destinations, individual cards and responsive geometry.
-func _run_all() -> void:  # Full headless test on existing generated map.
-	var save_path: String = OS.get_environment("TEMP").path_join("medieval_menu_navigation_test_save.json")  # Isolated path; player save never touched.
-	if FileAccess.file_exists(save_path):  # Clean only previous test artifact.
-		DirAccess.remove_absolute(save_path)  # Remove artifact.
-	_world = WorldRoot.new()  # Original independent world as main scene.
-	get_root().add_child(_world)  # Render full-screen directly in root viewport.
+# Finds a legal site for the currently selected entry card near the island center.
+func _find_entry_site() -> Vector2i:  # Scan existing map with production validation.
+	var entry: MenuEntry = _manager.selected_entry  # Selected placeable entry.
+	for radius: int in range(0, 48):  # Search outward from center.
+		for oy: int in range(-radius, radius + 1):  # Candidate rows.
+			for ox: int in range(-radius, radius + 1):  # Candidate columns.
+				if int(_manager.evaluate_entry_placement(entry, 64 + ox, 64 + oy)["valid"]) == 1:  # Bounds, terrain, occupancy and affordability.
+					return Vector2i(64 + ox, 64 + oy)  # Return first legal site.
+	return Vector2i(-999, -999)  # Sentinel for failure.
+
+
+# Selects the first card in active category through forwarded pointer coordinates, then confirms on valid terrain.
+func _select_and_place_first_card() -> int:  # Exercise menu selection and map placement together.
+	var cards: Array = _hud._layout()["cards"] as Array  # Visible cards.
+	if cards.is_empty():  # Cannot select if no card fits.
+		return 0  # Failure.
+	_click((cards[0] as Dictionary)["rect"].get_center())  # Select first individual card as placement target.
+	if _manager.placement_active != 1 or _manager.selected_entry == null:  # Selection must enter map placement.
+		return 0  # Failure.
+	var before: int = int(_manager.bank.resources["gold"])  # Record affordability moment.
+	var site: Vector2i = _find_entry_site()  # Find legal map cell.
+	if site.x < 0:  # No site found.
+		return 0  # Failure.
+	var entry: MenuEntry = _manager.selected_entry  # Active data definition.
+	var center_world: Vector2 = TerrainProfile.ISLAND_ORIGIN + (Vector2(site) + Vector2(entry.grid_size) * 0.5) * BuildingCatalog.GRID_SIZE  # World cursor that centers footprint.
+	_manager.update_preview_at_world(center_world)  # Snap and validate green ghost.
+	if _manager.preview_valid != 1 or _manager.preview_grid != site:  # Preview must be valid.
+		return 0  # Failure.
+	if _manager.confirm_placement() != 1:  # Place the card.
+		return 0  # Failure.
+	if int(_manager.bank.resources["gold"]) != before - int(entry.cost["gold"]):  # Check one gold deduction.
+		return 0  # Failure.
+	return 1  # Selected and placed successfully.
+
+
+# Verifies map independence, ordinary Build Menu, categories, cards, placement and persistence.
+func _run_all() -> void:  # Full regression using real generated map.
+	var save_path: String = OS.get_environment("TEMP").path_join("medieval_build_menu_test_save.json")  # Isolated test save.
+	if FileAccess.file_exists(save_path):  # Remove prior artifact.
+		DirAccess.remove_absolute(save_path)  # Clean isolated file.
+	_world = WorldRoot.new()  # Existing full-screen map.
+	get_root().add_child(_world)  # Direct root-world render.
 	_manager = ConstructionManager.new()  # Isolated controller.
-	_manager.auto_attach_state = 0  # Disable autoload discovery in script test.
+	_manager.auto_attach_state = 0  # Disable autoload discovery.
 	get_root().add_child(_manager)  # Enter tree.
-	_manager.attach_to_world(_world, save_path)  # Attach world placement layer and direct transparent HUD.
+	_manager.attach_to_world(_world, save_path)  # Attach map layer and HUD.
 	_hud = _manager._hud  # Inspect HUD.
-	await process_frame  # Allow full-rect layout.
-	_hud.size = Vector2(3840.0, 2160.0)  # Explicit 4K verification viewport.
+	await process_frame  # Allow full-rect sizing.
+	_hud.size = Vector2(3840.0, 2160.0)  # Explicit 4K test viewport.
 	var camera: WorldCamera = _world.get_world_camera()  # Existing camera.
-	_check(int(_world.get_viewport() == get_root() and not _world.get_viewport() is SubViewport and _world.get_parent() == get_root()), "map is the full-screen independent world, not inside a card, panel, box or SubViewport")  # Correct map host.
-	_check(int(camera.get_viewport() == get_root() and camera._current_zoom == TerrainProfile.CAMERA_START_ZOOM and camera._max_zoom == TerrainProfile.CAMERA_MAX_ZOOM), "map retains original full-screen framing, zoom ceiling and world coordinates")  # Camera unchanged.
-	_check(int(_manager._layer.get_viewport() == get_root() and _manager._layer.get_parent() == _world), "placed buildings and placement previews render directly in the independent world")  # World objects on map.
-	_check(int(_hud.get_viewport() == get_root() and _hud.get_parent() == _manager._hud_canvas and _hud.size == Vector2(3840.0, 2160.0)), "HUD is a separate full-screen transparent overlay, not the map container")  # UI overlay only.
-	_check(int(_manager._hud_canvas.get_child_count() == 1 and _manager._hud_canvas.get_child(0) == _hud), "no parchment overlay, map frame, or other container sits between map and menus")  # No giant card UI remains.
-	var initial_layout: Dictionary = _hud._layout()  # Closed-menu HUD layout.
-	var nav: Array = initial_layout["nav"] as Array  # Separate navigation buttons.
-	_check(int(nav.size() == 4), "four separate navigation destinations exist")  # Buildings, Food, People, Resources.
-	var nav_labels: Array[String] = []  # Collected button labels.
-	for item: Variant in nav:  # Verify each button lies on screen.
-		var record: Dictionary = item as Dictionary  # Navigation button record.
-		nav_labels.append(str(record["label"]))  # Record label.
-		_check(_inside(record["rect"] as Rect2, Rect2(Vector2.ZERO, _hud.size)) == 1, "navigation button stays inside screen: " + str(record["label"]))  # Responsive top HUD.
-	_check(int(nav_labels == ["Buildings", "Food", "People", "Resources"]), "navigation is divided into Buildings, Food, People and Resources menus")  # Exact separate labels.
-	_hud._input(_key(KEY_B))  # Open Buildings menu.
-	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildings"), "B opens the separate Buildings navigation menu")  # Keyboard navigation.
-	var building_layout: Dictionary = _hud._layout()  # Building menu layout.
-	var building_content: Rect2 = building_layout["content"] as Rect2  # Dark interior of supplied building-menu card.
-	_check(int(_hud._building_frame_texture != null and _hud._building_frame_texture.get_size() == Vector2(669.0, 1007.0)), "new supplied 669 by 1007 parchment is loaded as the separate Buildings menu surface")  # Artwork used only around building cards.
-	_check(_inside(building_content, building_layout["panel"] as Rect2) == 1, "building menu dark interior lies fully inside parchment artwork")  # Safe inset rectangle.
-	_check(int((building_layout["tabs"] as Array).size() == 6), "Buildings menu provides six category tabs")  # Categories.
-	for tab_rect: Variant in building_layout["tabs"] as Array:  # Check every category control stays inside dark area.
-		_check(_inside(tab_rect as Rect2, building_content) == 1, "building category tab remains inside dark card area")  # No tab overlap with parchment.
-	var building_cards: Array = building_layout["cards"] as Array  # Residential building cards.
-	_check(int(building_cards.size() == 2 and building_cards[0].has("definition")), "individual building cards appear inside Buildings menu")  # Building card records.
-	for card: Variant in building_cards:  # Every building card is complete and contained.
+	_check(int(_world.get_viewport() == get_root() and not _world.get_viewport() is SubViewport and _world.get_parent() == get_root()), "map stays a full-screen independent world, never inside a menu, panel, or card")  # Map rule.
+	_check(int(camera.get_viewport() == get_root() and camera._current_zoom == TerrainProfile.CAMERA_START_ZOOM and camera._max_zoom == TerrainProfile.CAMERA_MAX_ZOOM), "map retains original framing and zoom behavior")  # Camera unchanged.
+	_check(int(_manager._layer.get_viewport() == get_root() and _manager._layer.get_parent() == _world and _hud.get_viewport() == get_root()), "HUD is a transparent separate overlay and placed cards live in world space")  # UI/world separation.
+	_check(int(_hud.get("_building_frame_texture") == null), "Build Menu no longer loads or draws the parchment menu card")  # Latest menu rule supersedes old skin.
+	var initial: Dictionary = _hud._layout()  # Closed menu layout.
+	var nav: Array = initial["nav"] as Array  # Top-level destinations.
+	var nav_labels: Array[String] = []  # Readable labels.
+	for item: Variant in nav:  # Inspect top navigation.
+		nav_labels.append(str((item as Dictionary)["label"]))  # Collect label.
+		_check(_inside((item as Dictionary)["rect"] as Rect2, Rect2(Vector2.ZERO, _hud.size)) == 1, "navigation control stays in screen")  # Geometry.
+	_check(int(nav_labels == ["Build Menu", "Resources"]), "top navigation exposes the Build Menu and independent Resources menu")  # Top destinations.
+	_hud._input(_key(KEY_B))  # Press B.
+	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildmenu" and _hud.build_category == "buildings"), "pressing B opens the Build Menu directly on Buildings")  # B behavior.
+	var build_layout: Dictionary = _hud._layout()  # Build Menu layout.
+	var panel: Rect2 = build_layout["panel"] as Rect2  # Ordinary panel rectangle.
+	_check(_inside(panel, Rect2(Vector2.ZERO, _hud.size)) == 1, "Build Menu is an ordinary panel contained on screen")  # Normal panel.
+	var tabs: Array = build_layout["tabs"] as Array  # Category tabs.
+	var tab_labels: Array[String] = []  # Readable tabs.
+	for tab: Variant in tabs:  # Validate four categories.
+		tab_labels.append(str(BuildingHud.BUILD_CATEGORIES[tab_labels.size()]["label"]))  # Expected authored labels in order.
+		_check(_inside(tab as Rect2, panel) == 1, "category tab remains inside normal Build Menu panel")  # Layout.
+	_check(int(tabs.size() == 4 and tab_labels == ["Buildings", "People", "Food", "Units"]), "Build Menu contains Buildings, People, Food, and Units categories")  # Exact categories.
+	var buildings: Array = build_layout["cards"] as Array  # Visible building cards.
+	_check(int(buildings.size() > 0 and buildings[0].has("definition")), "Buildings category contains individual building cards")  # Building card type.
+	for card: Variant in buildings:  # Validate building card fields and bounds.
 		var record: Dictionary = card as Dictionary  # Card record.
 		var def: BuildingDefinition = record["definition"] as BuildingDefinition  # Building data.
-		_check(int(not def.display_name.is_empty() and not def.description.is_empty() and not def.style.is_empty() and def.cost.size() > 0 and def.size.x > 0 and _inside(record["rect"] as Rect2, building_content) == 1), "building card has own image data, name, description, cost, dimensions and sits wholly inside dark card area: " + def.id)  # Complete card contract and strict containment.
-	_click((nav[1] as Dictionary)["rect"].get_center())  # Click Food navigation button.
-	_check(int(_hud.menu_open == 1 and _hud.active_menu == "food"), "clicking Food switches to its own navigation menu")  # Pointer navigation.
-	var food_layout: Dictionary = _hud._layout()  # Food menu layout.
-	_check(int((food_layout["tabs"] as Array).is_empty() and _visible_entry_ids() == ["grain", "bread", "cheese"]), "Food menu displays its separate individual food cards")  # Food identities.
-	for card: Variant in food_layout["cards"] as Array:  # Every food card has unique content.
-		var record: Dictionary = card as Dictionary  # Card layout record.
-		var info: MenuEntry = record["entry"] as MenuEntry  # Food data.
-		_check(int(info.menu_id == "food" and not info.display_name.is_empty() and not info.description.is_empty() and not info.icon.is_empty() and not info.action_label.is_empty() and _inside(record["rect"] as Rect2, food_layout["panel"] as Rect2) == 1), "food card carries its own icon, name, information and action: " + info.id)  # Individual food card contract.
-	var grain_card: Dictionary = (food_layout["cards"] as Array)[0] as Dictionary  # Grain entry card.
-	_click((grain_card["rect"] as Rect2).get_center())  # Inspect grain.
-	_check(int(_hud.selected_entry_id == "grain" and _manager.status_message.contains("In storage: 120") and _manager.placed.size() == 0), "clicking grain inspects its live stock without building or spending resources")  # Functional card action.
-	_hud._input(_key(KEY_P))  # Switch to People shortcut.
-	_check(int(_hud.menu_open == 1 and _hud.active_menu == "people"), "P switches to the separate People menu")  # People navigation.
-	var people_layout: Dictionary = _hud._layout()  # People menu cards.
-	_check(int(_visible_entry_ids() == ["aldric", "mira", "tomas", "bryn"]), "People menu contains individual person cards with their own data")  # People identities.
-	for card: Variant in people_layout["cards"] as Array:  # People cards provide info and actions.
-		var record: Dictionary = card as Dictionary  # Card layout.
-		var info: MenuEntry = record["entry"] as MenuEntry  # Person data.
-		_check(int(info.menu_id == "people" and not info.display_name.is_empty() and not info.description.is_empty() and not info.icon.is_empty() and not info.status_text.is_empty() and not info.action_label.is_empty()), "person card carries own portrait icon, name, information and action: " + info.id)  # Individual person card.
-	var people_cards: Array = people_layout["cards"] as Array  # Select Mira's card.
-	_click((people_cards[1]["rect"] as Rect2).get_center())  # Inspect second person.
-	_check(int(_hud.selected_entry_id == "mira" and _manager.status_message.contains("Mira") and _manager.placed.size() == 0), "clicking individual person card shows their own inspection detail")  # People card action.
-	_hud._input(_key(KEY_E))  # Switch to Resources shortcut.
-	_check(int(_hud.menu_open == 1 and _hud.active_menu == "resources"), "E switches to the separate Resources menu")  # Resources navigation.
-	var resource_layout: Dictionary = _hud._layout()  # Resources menu cards.
-	_check(int(_visible_entry_ids() == ["gold", "wood", "stone", "food_stock"]), "Resources menu contains individual resource cards")  # Resource identities.
-	var expected_values: Array[int] = [int(_manager.bank.resources["gold"]), int(_manager.bank.resources["wood"]), int(_manager.bank.resources["stone"]), int(_manager.bank.resources["food"])]  # Live bank values.
-	for card_index: int in range((resource_layout["cards"] as Array).size()):  # Each resource card binds current amount and actions.
-		var record: Dictionary = resource_layout["cards"][card_index] as Dictionary  # Card record.
-		var info: MenuEntry = record["entry"] as MenuEntry  # Resource data.
-		_check(int(info.menu_id == "resources" and _hud._entry_quantity(info) == expected_values[card_index] and not info.icon.is_empty() and not info.action_label.is_empty() and not info.description.is_empty()), "resource card shows its own icon, description, live balance and action: " + info.id)  # Individual resource card.
-	_hud._input(_key(KEY_E))  # Same shortcut closes active menu without affecting map.
-	_check(int(_hud.menu_open == 0), "repeating the active menu shortcut closes the menu")  # Toggle closed.
-	_hud._input(_key(KEY_F))  # Open Food menu for outside-click test.
-	_click(Vector2(300.0, 1400.0))  # Click visible map outside drawer.
-	_check(int(_hud.menu_open == 0), "clicking the independent map dismisses the open menu without changing world")  # Map and menus separate.
-	_hud._input(_key(KEY_B))  # Open building menu.
-	var tab_one: Rect2 = (_hud._layout()["tabs"] as Array)[1] as Rect2  # Agriculture category.
-	_click(tab_one.get_center())  # Select Agriculture.
-	var farm_cards: Array = _hud._layout()["cards"] as Array  # Visible farm card.
-	_click((farm_cards[0]["rect"] as Rect2).get_center())  # Select Wheat Farm building card.
-	_check(int(_manager.placement_active == 1 and _manager.selected_definition.id == "farm" and _hud.menu_open == 0), "selecting an individual building card starts placement on the separate world map")  # Buildings remain functional.
-	_hud._input(_key(KEY_B))  # Opening any menu cancels active preview.
-	_check(int(_manager.placement_active == 0 and _hud.active_menu == "buildings"), "opening menu cancels preview without changing the map or resources")  # Clean modal behavior.
-	for target_size: Vector2 in [Vector2(3840.0, 2160.0), Vector2(2560.0, 1440.0), Vector2(1920.0, 1080.0), Vector2(1152.0, 648.0), Vector2(2560.0, 1080.0), Vector2(800.0, 800.0), Vector2(100.0, 100.0)]:  # Wide, tall and squish checks.
-		_hud.size = target_size  # Simulate outer screen size without altering map.
-		var screen_space: Rect2 = Rect2(Vector2.ZERO, target_size)  # Entire available screen.
-		for menu_item: Dictionary in BuildingHud.MENUS:  # Check each separate menu at this size.
-			_hud.active_menu = str(menu_item["id"])  # Select menu.
-			_hud.menu_open = 1  # Simulate open.
-			var entry_layout: Dictionary = _hud._layout()  # Responsive layout.
-			var panel: Rect2 = entry_layout["panel"] as Rect2  # Drawer bounds.
-			var controls_fit: int = _inside(panel, screen_space)  # Panel stays on screen.
-			var card_fit: int = 1  # Assume no overflow by cards.
-			for nav_record: Variant in entry_layout["nav"] as Array:  # Nav controls stay on screen.
-				controls_fit = mini(controls_fit, _inside((nav_record as Dictionary)["rect"] as Rect2, screen_space))  # Check each button.
-			for pill_record: Variant in entry_layout["pills"] as Array:  # Resource pills stay on screen.
-				controls_fit = mini(controls_fit, _inside((pill_record as Dictionary)["rect"] as Rect2, screen_space))  # Check each pill.
-			if str(menu_item["id"]) == "buildings":  # Building fields must be clipped inside the dark artwork interior.
-				var dark: Rect2 = entry_layout["content"] as Rect2  # Supplied card dark window.
-				controls_fit = mini(controls_fit, _inside(dark, panel))  # Dark area lies inside parchment artwork.
-				for tab_record: Variant in entry_layout["tabs"] as Array:  # Category buttons must stay in dark area.
-					card_fit = mini(card_fit, _inside(tab_record as Rect2, dark))  # Check contained tab.
-				for card_record: Variant in entry_layout["cards"] as Array:  # Individual building cards must never cross parchment.
-					card_fit = mini(card_fit, _inside((card_record as Dictionary)["rect"] as Rect2, dark))  # Check strict interior containment.
-			for card_record: Variant in entry_layout["cards"] as Array:  # Every visible card stays within its drawer.
-				card_fit = mini(card_fit, _inside((card_record as Dictionary)["rect"] as Rect2, panel))  # Check containment.
-			_check(int(controls_fit == 1 and card_fit == 1), "separate menu %s stays contained at %s" % [str(menu_item["id"]), str(target_size)])  # Responsive non-overflow.
-	_hud.menu_open = 0  # Close UI during cleanup.
-	_check(int(_manager.placed.size() == 0 and not FileAccess.file_exists(save_path)), "navigation and card inspection do not save or alter world state")  # No side effects.
-	_manager._clear_runtime_nodes()  # Remove overlay and world placement layer.
-	_manager.queue_free()  # Release controller.
-	_world.queue_free()  # Release generated world.
+		_check(int(not def.display_name.is_empty() and not def.description.is_empty() and not def.style.is_empty() and def.cost.size() > 0 and def.size.x > 0 and _inside(record["rect"] as Rect2, panel) == 1), "building card has own artwork, details, cost, footprint and stays in panel: " + def.id)  # Building card.
+	_click((tabs[1] as Rect2).get_center())  # Click People category.
+	_check(int(_hud.build_category == "people" and _entry_ids() == ["aldric", "mira", "tomas", "bryn"]), "People category displays individual person cards")  # People cards.
+	for card: Variant in _hud._layout()["cards"] as Array:  # Person card contract.
+		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Person data.
+		_check(int(info.menu_id == "people" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "person card has its own icon, name, details, cost and Place action: " + info.id)  # Person card.
+	_check(int(_select_and_place_first_card() == 1), "selecting a person card enters placement and confirms as an individual map card")  # Place Aldric.
+	_check(int(_manager.deployed.size() == 1 and _manager.placement_active == 0 and _manager.selected_entry == null), "person card placement is registered and closes placement mode")  # Placement state.
+	_hud._input(_key(KEY_F))  # Open Food category directly.
+	_check(int(_hud.menu_open == 1 and _hud.build_category == "food" and _entry_ids() == ["grain", "bread", "cheese"]), "Food category displays individual food cards")  # Food cards.
+	for card: Variant in _hud._layout()["cards"] as Array:  # Food card contract.
+		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Food data.
+		_check(int(info.menu_id == "food" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "food card has its own icon, name, details, cost and Place action: " + info.id)  # Food card.
+	_check(int(_select_and_place_first_card() == 1), "selecting a food card enters placement and confirms as an individual map card")  # Place Grain.
+	_hud._input(_key(KEY_U))  # Open Units category directly.
+	_check(int(_hud.menu_open == 1 and _hud.build_category == "units" and _entry_ids() == ["spearman", "archer", "knight"]), "Units category displays individual unit cards")  # Unit cards.
+	for card: Variant in _hud._layout()["cards"] as Array:  # Unit card contract.
+		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Unit data.
+		_check(int(info.menu_id == "units" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "unit card has its own icon, name, details, cost and Place action: " + info.id)  # Unit card.
+	_check(int(_select_and_place_first_card() == 1), "selecting a unit card enters placement and confirms as an individual map card")  # Place Spearman.
+	_check(int(_manager.deployed.size() == 3 and _manager.occupancy.size() == 12 and _manager.placed.size() == 0), "people, food and unit cards persist on the independent map without affecting buildings count")  # Deployed cards.
+	var categories_present: Dictionary = {}  # Check each placed category.
+	for item: Variant in _manager.deployed.values():  # Inspect placed entity records.
+		categories_present[(item as PlacedEntity).category] = 1  # Mark category.
+	_check(int(categories_present.has("people") and categories_present.has("food") and categories_present.has("units")), "placed map cards preserve their distinct people, food and unit kinds")  # Types.
+	var saved_resources: Dictionary = _manager.bank.resources.duplicate()  # Snapshot bank.
+	_manager.reload_from_disk()  # Reload from saved JSON.
+	_check(int(_manager.deployed.size() == 3 and _manager.occupancy.size() == 12), "saved people, food and unit cards reload onto the map")  # Persistence.
+	_check(int(int(_manager.bank.resources["gold"]) == int(saved_resources["gold"]) and int(_manager.bank.resources["food"]) == int(saved_resources["food"]) and int(_manager.bank.resources["wood"]) == int(saved_resources["wood"])), "deployment costs persist accurately across reload")  # Economy.
+	var saved_json: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(save_path)) as Dictionary  # Inspect saved document.
+	_check(int((saved_json.get("placed_entries", []) as Array).size() == 3), "save file stores placed non-building cards separately from buildings")  # Save format.
+	_hud._input(_key(KEY_E))  # Open separate Resources menu.
+	_check(int(_hud.menu_open == 1 and _hud.active_menu == "resources" and _entry_ids() == ["gold", "wood", "stone", "food_stock"]), "Resources remains a separate menu with individual resource cards")  # Resources menu.
+	_hud._input(_key(KEY_ESCAPE))  # Close.
+	_check(int(_hud.menu_open == 0), "Escape closes any menu")  # Escape behavior.
+	_hud._input(_key(KEY_B))  # Open Build Menu.
+	_click(Vector2(300.0, 1400.0))  # Click visible independent map outside panel.
+	_check(int(_hud.menu_open == 0), "clicking map outside the panel dismisses normal Build Menu")  # Outside click.
+	for target_size: Vector2 in [Vector2(3840.0, 2160.0), Vector2(2560.0, 1440.0), Vector2(1920.0, 1080.0), Vector2(1152.0, 648.0), Vector2(2560.0, 1080.0), Vector2(800.0, 800.0), Vector2(100.0, 100.0)]:  # Responsive checks.
+		_hud.size = target_size  # Simulate screen size.
+		var screen_space: Rect2 = Rect2(Vector2.ZERO, target_size)  # Available screen.
+		for category_item: Dictionary in BuildingHud.BUILD_CATEGORIES:  # Check all four categories.
+			_hud.active_menu = "buildmenu"  # Build Menu open.
+			_hud.menu_open = 1  # Visible.
+			_hud.build_category = str(category_item["id"])  # Selected category.
+			var response_layout: Dictionary = _hud._layout()  # Responsive layout.
+			var response_panel: Rect2 = response_layout["panel"] as Rect2  # Drawer rect.
+			var fit: int = _inside(response_panel, screen_space)  # Panel contained.
+			for item: Variant in response_layout["nav"] as Array:  # Nav controls contained.
+				fit = mini(fit, _inside((item as Dictionary)["rect"] as Rect2, screen_space))  # Check nav.
+			for item: Variant in response_layout["pills"] as Array:  # Resource pills contained.
+				fit = mini(fit, _inside((item as Dictionary)["rect"] as Rect2, screen_space))  # Check pill.
+			for item: Variant in response_layout["cards"] as Array:  # Individual cards stay within panel.
+				fit = mini(fit, _inside((item as Dictionary)["rect"] as Rect2, response_panel))  # Check card.
+			_check(int(fit == 1), "Build Menu category %s remains contained at %s" % [str(category_item["id"]), str(target_size)])  # Responsive.
+	_hud.menu_open = 0  # Cleanup UI.
+	_manager._clear_runtime_nodes()  # Remove layer/HUD.
+	_manager.queue_free()  # Release manager.
+	_world.queue_free()  # Release world.
 	await process_frame  # Finish deferred frees.
+	if FileAccess.file_exists(save_path):  # Remove only isolated test save.
+		DirAccess.remove_absolute(save_path)  # Clean artifact.
 	print("[MENU TEST] checks=", _checks, " failures=", _failures)  # Report totals.
-	quit(1 if _failures > 0 else 0)  # Non-zero exit on failure.
+	quit(1 if _failures > 0 else 0)  # Report failure exit status.

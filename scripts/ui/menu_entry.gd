@@ -12,6 +12,9 @@ var quantity_key: String  # Resource key for a live numeric stock value, or empt
 var quantity_label: String  # Human wording placed before a live quantity.
 var status_text: String  # Static status shown when no dynamic quantity applies.
 var detail: String  # Inspection feedback shown when the card is selected.
+var placeable: int  # Integer one when this entry can be placed on the map as an individual card.
+var cost: Dictionary  # O(1) construction or deployment resource requirements for placing this entry.
+var grid_size: Vector2i  # Footprint width and height in map grid cells once placed.
 
 
 # Copies one plain data row into a reusable menu entry definition.
@@ -27,3 +30,6 @@ func _init(data: Dictionary) -> void:  # Build an entry independently from UI dr
 	quantity_label = str(data.get("quantity_label", ""))  # Read quantity wording.
 	status_text = str(data.get("status_text", ""))  # Read static status wording.
 	detail = str(data.get("detail", ""))  # Read inspection feedback.
+	placeable = int(data.get("placeable", 0))  # Read placement availability flag.
+	cost = (data.get("cost", {}) as Dictionary).duplicate()  # Copy deployment cost independently from catalog data.
+	grid_size = Vector2i(data.get("grid_size", Vector2i(2, 2)))  # Read footprint for map card placement.

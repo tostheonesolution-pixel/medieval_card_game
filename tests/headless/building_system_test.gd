@@ -113,22 +113,22 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 			restored_rotated += 1  # Mark restored rotation.
 	_check(int(restored_ids == 1 and restored_rotated == 1), "placed buildings reload with ids, positions and rotation intact")  # Geometry persisted.
 	var hud: BuildingHud = _manager._hud  # Inspect responsive custom-drawn interface.
-	hud.toggle_menu()  # Open building menu.
-	_check(int(hud.menu_open == 1), "building menu can be opened")  # Menu open.
+	hud.toggle_menu()  # B-style open of the normal Build Menu.
+	_check(int(hud.menu_open == 1 and hud.active_menu == "buildmenu" and hud.build_category == "buildings"), "Build Menu opens on its Buildings category")  # Menu open.
 	var layout: Dictionary = hud._layout()  # Compute responsive layout at current viewport.
 	var panel: Rect2 = layout["panel"] as Rect2  # Menu panel rectangle.
 	_check(int(panel.position.x >= 0.0 and panel.end.x <= hud.size.x + 0.1 and panel.position.y >= 0.0 and panel.end.y <= hud.size.y + 0.1), "building menu panel stays inside viewport")  # Responsive bounds.
-	for tab_index: int in range(BuildingCatalog.CATEGORIES.size()):  # Validate every category card layout.
-		hud.selected_category = tab_index  # Show one category.
-		hud.scroll_row = 0  # Start first row.
+	var seen_building_ids: Dictionary = {}  # O(1) uniqueness check across scrolled rows.
+	for scroll_index: int in range(5):  # Five rows cover all nine building definitions in two columns.
+		hud.scroll_row = scroll_index  # Show next slice of individual cards.
 		var category_layout: Dictionary = hud._layout()  # Recompute visible cards.
-		var cards: Array[Dictionary] = category_layout["cards"] as Array[Dictionary]  # Visible entries for category.
-		_check(int(cards.size() > 0), "menu shows cards for " + BuildingCatalog.CATEGORIES[tab_index])  # Category browsing.
-		for card: Dictionary in cards:  # Each card carries full reusable definition data and stays within panel.
+		for card: Dictionary in category_layout["cards"] as Array[Dictionary]:  # Each card carries full reusable definition data and stays within panel.
 			var rect: Rect2 = card["rect"] as Rect2  # Card rectangle.
 			var def: BuildingDefinition = card["definition"] as BuildingDefinition  # Card data pointer.
-			var inside: int = int(rect.position.x >= panel.position.x - 0.1 and rect.end.x <= panel.end.x + 0.1 and rect.position.y >= panel.position.y - 0.1 and rect.end.y <= panel.end.y + 0.1)  # Card inside panel.
+			var inside: int = int(rect.position.x >= panel.position.x - 0.1 and rect.end.x <= panel.end.x + 0.1 and rect.position.y >= panel.position.y - 0.1 and rect.end.y <= panel.end.y + 0.1)  # Card inside normal menu panel.
+			seen_building_ids[def.id] = 1  # Record this building card.
 			_check(int(inside == 1 and not def.display_name.is_empty() and not def.description.is_empty() and def.cost.size() > 0 and def.size.x > 0), "card data includes image definition, name, description, cost and size")  # Card contract.
+	_check(int(seen_building_ids.size() == 9), "scrolling normal Build Menu exposes every individual building card without overflow")  # All starter buildings.
 	hud.toggle_menu()  # Close menu.
 	_check(int(hud.menu_open == 0), "building menu can be closed")  # Menu close.
 	_manager._clear_runtime_nodes()  # Clean construction-owned UI/layer nodes.
