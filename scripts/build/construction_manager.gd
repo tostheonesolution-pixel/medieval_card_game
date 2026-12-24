@@ -188,7 +188,8 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 	_advance_population(delta)  # People arrive and needs change continuously.
 	_advance_unit_arrivals(delta)  # Units arrive randomly on their own schedule and map locations.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
-	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null:  # Update active preview target.
+	var over_placement_controls: int = _hud.is_over_placement_control() if _hud != null else 0  # Explicit Confirm/Cancel hover must not relocate selected map preview.
+	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null and over_placement_controls == 0:  # Update active preview target only over map.
 		var preview_cursor: Vector2 = camera.get_global_mouse_position()  # World point beneath pointer or after camera motion.
 		if not preview_cursor.is_equal_approx(_last_preview_cursor):  # Only moving pointers/cameras can change the target cell.
 			_last_preview_cursor = preview_cursor  # Cache stationary pointer position.
@@ -436,6 +437,9 @@ func cancel_placement() -> void:  # Right-click or Escape cancellation path.
 	preview_reason = ""  # Clear reason text.
 	status_message = ""  # Clear previous feedback.
 	_refresh_visuals()  # Remove preview and placement hint.
+	if _cursor != null:  # Return player to normal cursor mode immediately.
+		_cursor.set_cursor_state(GameCursor.STATE_NORMAL)  # Dagger default replaces blocked/placement cursor at once.
+	_cursor_context_key = ""  # Force next frame to resolve fresh non-placement context.
 
 
 # Rotates the unplaced building clockwise by one quarter turn.
@@ -561,6 +565,9 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 	preview_reason = ""  # Clear preview reason.
 	save_state()  # Persist bank and every placed building in real time.
 	_refresh_visuals()  # Show placed building and updated cards.
+	if _cursor != null:  # Placement session finished successfully.
+		_cursor.set_cursor_state(GameCursor.STATE_NORMAL)  # Leave placement cursor mode immediately.
+	_cursor_context_key = ""  # Resolve normal contextual hover on next frame.
 	return 1  # Placement succeeded.
 
 
@@ -585,6 +592,9 @@ func _confirm_entry_placement() -> int:  # Place one non-building card.
 	preview_reason = ""  # Clear preview reason.
 	save_state()  # Persist bank, buildings and deployed cards.
 	_refresh_visuals()  # Show placed card and updated resource balances.
+	if _cursor != null:  # Entry placement session finished successfully.
+		_cursor.set_cursor_state(GameCursor.STATE_NORMAL)  # Return to normal cursor mode.
+	_cursor_context_key = ""  # Resolve next frame from fresh state.
 	return 1  # Placement succeeded.
 
 

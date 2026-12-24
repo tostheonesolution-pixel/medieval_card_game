@@ -221,7 +221,7 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	if event is InputEventMouseMotion:  # Track hover for buttons and available cards.
 		_mouse_pos = (event as InputEventMouseMotion).position  # Store viewport-space hover point.
 		var toolbar_over: int = _pointer_over_topbar()  # Only top controls need hover on closed map.
-		if menu_open == 1 or toolbar_over == 1 or toolbar_over != _toolbar_hover_state or not _world_hover.is_empty():  # Skip needless HUD repaint while roaming bare map.
+		if menu_open == 1 or _manager.placement_active == 1 or toolbar_over == 1 or toolbar_over != _toolbar_hover_state or not _world_hover.is_empty():  # Placement buttons and open cards need live hover; skip roaming bare map otherwise.
 			_toolbar_hover_state = toolbar_over  # Remember compact-bar hover for next pointer movement.
 			queue_redraw()  # Refresh hover styling for navigation buttons and open cards.
 		return  # Motion is never consumed.
@@ -269,6 +269,18 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		if button.button_index == MOUSE_BUTTON_LEFT and (nav_item["rect"] as Rect2).has_point(button.position):  # Cursor over this menu button.
 			toggle_menu(str(nav_item["id"]))  # Open, close or switch this separate menu.
 			get_viewport().set_input_as_handled()  # Consume click.
+			return  # Done.
+	if _manager.placement_active == 1 and button.button_index == MOUSE_BUTTON_LEFT:  # Explicit placement action buttons live on the HUD, never inside the map.
+		var placement_scale: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Match hint layout scale.
+		var placement_controls: Dictionary = _placement_hint_layout(placement_scale)  # Shared button geometry.
+		if (placement_controls["confirm"] as Rect2).has_point(button.position):  # Confirm at currently selected map position.
+			_manager.confirm_placement()  # Production confirmation revalidates and persists only on success.
+			get_viewport().set_input_as_handled()  # Never let this button click fall through to map click.
+			queue_redraw()  # Update placement state or invalid feedback immediately.
+			return  # Done.
+		if (placement_controls["cancel"] as Rect2).has_point(button.position):  # Cancel current placement without creating anything.
+			_manager.cancel_placement()  # Removes ghost immediately and restores normal cursor.
+			get_viewport().set_input_as_handled()  # Button click is fully consumed.
 			return  # Done.
 	if menu_open == 0:  # When panel closed, non-button clicks fall through to map placement/cancel.
 		return  # Do not consume.
@@ -937,27 +949,64 @@ func _housing_cycles() -> Array[Dictionary]:  # Player-only home option list.
 	return choices  # Return complete cycle.
 
 
+# Computes the placement hint card and explicit Confirm/Cancel button rectangles.
+func _placement_hint_layout(s: float) -> Dictionary:  # Shared geometry for drawing and real HUD clicks.
+	var margin: float = 24.0 * s  # Match outer HUD spacing.
+	var hint_rect: Rect2 = Rect2(margin, size.y - margin - 184.0 * s, minf(size.x - margin * 2.0, 680.0 * s), 184.0 * s)  # Responsive placement action card.
+	var button_height: float = 42.0 * s  # Comfortable action button height.
+	var button_gap: float = 10.0 * s  # Gap between confirm and cancel.
+	var inner: float = 16.0 * s  # Card horizontal padding.
+	var available_width: float = maxf(20.0, hint_rect.size.x - inner * 2.0)  # Width shared by two actions.
+	var button_width: float = minf(190.0 * s, (available_width - button_gap) * 0.5)  # Never overflow narrow windows.
+	var button_y: float = hint_rect.end.y - 14.0 * s - button_height  # Bottom anchored action row.
+	var confirm_rect: Rect2 = Rect2(hint_rect.position.x + inner, button_y, button_width, button_height)  # Left confirm button.
+	var cancel_rect: Rect2 = Rect2(confirm_rect.end.x + button_gap, button_y, button_width, button_height)  # Right cancel button.
+	return {"hint": hint_rect, "confirm": confirm_rect, "cancel": cancel_rect}  # All explicit placement controls.
+
+
+# Reports whether the pointer is over a placement action so map preview stays at selected position.
+func is_over_placement_control() -> int:  # Prevent pointer travel to Confirm/Cancel from moving preview into UI space.
+	if _manager == null or _manager.placement_active == 0:  # Only relevant during active placement.
+		return 0  # No placement control state.
+	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Current HUD scale.
+	var controls: Dictionary = _placement_hint_layout(s)  # Shared action card geometry.
+	if (controls["confirm"] as Rect2).has_point(_mouse_pos) or (controls["cancel"] as Rect2).has_point(_mouse_pos):  # Pointer over explicit action.
+		return 1  # Keep preview at last map position for button confirmation.
+	return 0  # Pointer belongs to map or another UI region.
+
+
 # Draws live placement controls, rotation, snapped footprint and validity feedback.
 func _draw_placement_hint(layout: Dictionary, s: float) -> void:  # Bottom-left placement HUD.
 	var def: BuildingDefinition = _manager.selected_definition  # Current building definition.
 	var entry: MenuEntry = _manager.selected_entry  # Current person, food, or unit definition.
 	if def == null and entry == null:  # Safety when state transitions.
 		return  # Nothing to describe.
-	var margin: float = 24.0 * s  # Match outer HUD spacing.
-	var hint_rect: Rect2 = Rect2(margin, size.y - margin - 136.0 * s, minf(size.x - margin * 2.0, 640.0 * s), 136.0 * s)  # Responsive instruction card.
+	var controls: Dictionary = _placement_hint_layout(s)  # Shared button/card geometry.
+	var hint_rect: Rect2 = controls["hint"] as Rect2  # Responsive action card.
 	_box(hint_rect, Color(0.08, 0.065, 0.055, 0.94), Color("b29362"), 1.6 * s, 10.0 * s)  # Dark parchment hint background.
 	var fs_title: int = maxi(11, int(round(24.0 * s)))  # Selected name font.
 	var fs_body: int = maxi(9, int(round(17.0 * s)))  # Controls and validity font.
 	var tx: float = hint_rect.position.x + 16.0 * s  # Inner text left.
 	var title_line: String = "%s  •  %d x %d cells  •  Rotation %d°" % [def.display_name, _manager.get_rotated_cells(def, _manager.rotation).x, _manager.get_rotated_cells(def, _manager.rotation).y, _manager.rotation * 90] if def != null else "%s  •  %d x %d cells  •  Card placement" % [entry.display_name, entry.grid_size.x, entry.grid_size.y]  # Active card title and footprint.
-	var controls_line: String = "Left-click: Build    Right-click: Cancel    R: Rotate" if def != null else "Left-click: Place card    Right-click: Cancel"  # Active placement controls.
+	var controls_line: String = "Left-click map: Confirm    Right-click / Esc: Cancel    R: Rotate" if def != null else "Left-click map: Confirm    Right-click / Esc: Cancel"  # Active placement controls.
 	var active_cost: Dictionary = def.cost if def != null else entry.cost  # Active placement resource requirement.
 	_text(Vector2(tx, hint_rect.position.y + 34.0 * s), _fit(title_line, fs_title, hint_rect.size.x - 32.0 * s), fs_title, CREAM)  # Live card/footprint line.
-	_text(Vector2(tx, hint_rect.position.y + 64.0 * s), controls_line, fs_body, Color("e4d3b5"))  # Controls line.
+	_text(Vector2(tx, hint_rect.position.y + 62.0 * s), _fit(controls_line, fs_body, hint_rect.size.x - 32.0 * s), fs_body, Color("e4d3b5"))  # Controls line.
 	var state_color: Color = GREEN if _manager.preview_valid == 1 else RED  # Green valid or red invalid.
-	var state_text: String = "VALID PLACEMENT — click to build" if _manager.preview_valid == 1 else "INVALID — %s" % _manager.preview_reason  # Explain validity reason.
+	var state_text: String = "VALID — ready to confirm placement" if _manager.preview_valid == 1 else "INVALID — %s" % _manager.preview_reason  # Explain validity reason.
 	_text(Vector2(tx, hint_rect.position.y + 92.0 * s), _fit(state_text, fs_body, hint_rect.size.x - 32.0 * s), fs_body, state_color)  # Validity line.
 	_text(Vector2(tx, hint_rect.position.y + 118.0 * s), "Cost: %s" % _cost_text(active_cost), maxi(8, int(round(15.0 * s))), GOLD)  # Remind cost until placement succeeds.
+	var confirm_rect: Rect2 = controls["confirm"] as Rect2  # Explicit confirm hit rectangle.
+	var cancel_rect: Rect2 = controls["cancel"] as Rect2  # Explicit cancel hit rectangle.
+	var button_fs: int = maxi(9, int(round(16.0 * s)))  # Action caption size.
+	var confirm_valid: int = _manager.preview_valid  # Confirm styling reflects live validity; click still revalidates.
+	var confirm_hover: int = int(confirm_rect.has_point(_mouse_pos))  # Confirm hover feedback.
+	var cancel_hover: int = int(cancel_rect.has_point(_mouse_pos))  # Cancel hover feedback.
+	var confirm_fill: Color = (Color("3d7049") if confirm_hover == 1 else Color("2f5a3a")) if confirm_valid == 1 else (Color("5a3a30") if confirm_hover == 1 else Color("3e2b25"))  # Valid green or unavailable muted action.
+	_box(confirm_rect, confirm_fill, (GREEN if confirm_valid == 1 else RED), 1.6 * s, 7.0 * s)  # Confirm action frame.
+	_text_centered(confirm_rect, _fit("CONFIRM  [LMB]", button_fs, confirm_rect.size.x - 12.0 * s), button_fs, CREAM if confirm_valid == 1 else Color("d7b4a9"))  # Confirm caption explains left-click shortcut.
+	_box(cancel_rect, Color("603d32") if cancel_hover == 1 else Color("452f27"), Color("d09179"), 1.6 * s, 7.0 * s)  # Cancel action frame.
+	_text_centered(cancel_rect, _fit("CANCEL  [RMB / ESC]", button_fs, cancel_rect.size.x - 12.0 * s), button_fs, CREAM)  # Cancel caption explains both shortcuts.
 
 
 # Draws a small bottom-left feedback toast when not in placement mode.
