@@ -115,7 +115,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for item: Variant in nav:  # Inspect top navigation.
 		nav_labels.append(str((item as Dictionary)["label"]))  # Collect label.
 		_check(_inside((item as Dictionary)["rect"] as Rect2, Rect2(Vector2.ZERO, _hud.size)) == 1, "navigation control stays in screen")  # Geometry.
-	_check(int(nav_labels == ["Buildings", "People", "Resources"]), "top navigation separates Buildings, People, and Resources menus")  # Top destinations.
+	_check(int(nav_labels == ["Buildings", "People", "Resources", "Card Search"]), "top navigation separates Buildings, People, Resources and unified Card Search menus")  # Top destinations.
 	_hud._input(_key(KEY_B))  # Press B.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildings"), "pressing B opens the Buildings-only menu")  # B behavior.
 	var build_layout: Dictionary = _hud._layout()  # Buildings menu layout.
@@ -176,7 +176,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for target_size: Vector2 in [Vector2(3840.0, 2160.0), Vector2(2560.0, 1440.0), Vector2(1920.0, 1080.0), Vector2(1152.0, 648.0), Vector2(2560.0, 1080.0), Vector2(800.0, 800.0), Vector2(100.0, 100.0)]:  # Responsive checks.
 		_hud.size = target_size  # Simulate screen size.
 		var screen_space: Rect2 = Rect2(Vector2.ZERO, target_size)  # Available screen.
-		for menu_id: String in ["buildings", "people", "resources"]:  # Check every separate menu stays contained.
+		for menu_id: String in ["buildings", "people", "resources", "search"]:  # Check every separate menu stays contained.
 			_hud.active_menu = menu_id  # Selected menu open.
 			_hud.menu_open = 1  # Visible.
 			var response_layout: Dictionary = _hud._layout()  # Responsive layout.

@@ -3,6 +3,7 @@ class_name MenuCatalog  # Global class name for non-building navigation card dat
 
 var _by_menu: Dictionary = {}  # O(1) lookup from menu id to ordered MenuEntry array.
 var _by_id: Dictionary = {}  # O(1) lookup from stable entry id to MenuEntry.
+var _all: Array[MenuEntry] = []  # Ordered registry used by the unified all-card search index.
 
 
 # Builds the initial test entries for every non-building menu.
@@ -21,8 +22,9 @@ func _init() -> void:  # Populate small expansion-ready libraries.
 
 # Registers one data row under its owning menu and stable identifier.
 func _add(id: String, menu: String, display_name: String, description: String, icon: String, tint: Color, action: String, quantity_key: String, quantity_label: String, status_text: String, detail: String, placeable: int = 0, cost: Dictionary = {}) -> void:  # Create and index one menu entry.
-	var entry: MenuEntry = MenuEntry.new({"id": id, "menu": menu, "name": display_name, "description": description, "icon": icon, "tint": tint, "action": action, "quantity_key": quantity_key, "quantity_label": quantity_label, "status_text": status_text, "detail": detail, "placeable": placeable, "cost": cost, "grid_size": Vector2i(2, 2)})  # Build reusable record.
+	var entry: MenuEntry = MenuEntry.new({"id": id, "menu": menu, "category": CardCategory.from_menu(menu), "name": display_name, "description": description, "icon": icon, "tint": tint, "action": action, "quantity_key": quantity_key, "quantity_label": quantity_label, "status_text": status_text, "detail": detail, "placeable": placeable, "cost": cost, "grid_size": Vector2i(2, 2)})  # Build reusable record with unified card category.
 	_by_id[id] = entry  # Index for O(1) lookup.
+	_all.append(entry)  # Register every current and future entry for unified card search.
 	if not _by_menu.has(menu):  # Create each menu bucket once.
 		_by_menu[menu] = []  # Store ordered entries as a plain array.
 	(_by_menu[menu] as Array).append(entry)  # Preserve authored card order.
@@ -41,3 +43,8 @@ func get_for_menu(menu: String) -> Array[MenuEntry]:  # Typed category slice for
 # Returns one entry by stable id or null for unknown ids.
 func get_by_id(id: String) -> MenuEntry:  # O(1) lookup for selection feedback.
 	return _by_id.get(id, null) as MenuEntry  # Return stored pointer or null safely.
+
+
+# Returns every menu-backed card template in authored registration order.
+func get_all() -> Array[MenuEntry]:  # Unified source list for CardIndex; new _add calls are automatically included.
+	return _all.duplicate()  # Return stable copy without exposing registry storage.

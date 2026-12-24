@@ -16,6 +16,7 @@ var save_store: GameSaveStore = null  # Documents/My Games save backend with tes
 var population: PopulationState = null  # Persistent roster of real people with arrivals, skills, jobs and homes.
 var unit_arrivals: UnitArrivalState = null  # Persistent random timer, type and location generator for units.
 var performance: PerformanceGovernor = null  # Runtime-only adaptive quality governor for CPU, RAM and FPS safeguards.
+var card_index: CardIndex = null  # Unified live index of every individual card for cross-category search.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
 var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
@@ -90,6 +91,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	population = PopulationState.new()  # Fresh residents and timed arrivals before loading saved population.
 	unit_arrivals = UnitArrivalState.new()  # Fresh random unit arrival scheduler before loading saved timer.
 	performance = PerformanceGovernor.new()  # Fresh runtime-only adaptive quality governor.
+	card_index = CardIndex.new(self)  # Single search pipeline reading every live card source.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
 	deployed.clear()  # Clear placed people, food, and units first.

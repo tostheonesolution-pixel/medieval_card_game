@@ -70,7 +70,7 @@ func _run_all() -> void:  # Verify random timing, type, position, free map spawn
 	_hud = _manager._hud  # Inspect menu category data.
 	await process_frame  # Let HUD settle.
 	_hud.size = Vector2(3840.0, 2160.0)  # Explicit screen size.
-	_check(int(BuildingHud.MENUS.size() == 3 and str(BuildingHud.MENUS[0]["id"]) == "buildings" and str(BuildingHud.MENUS[1]["id"]) == "people" and str(BuildingHud.MENUS[2]["id"]) == "resources"), "top navigation separates Buildings, People, and Resources menus")  # Separate menus.
+	_check(int(BuildingHud.MENUS.size() == 4 and str(BuildingHud.MENUS[0]["id"]) == "buildings" and str(BuildingHud.MENUS[1]["id"]) == "people" and str(BuildingHud.MENUS[2]["id"]) == "resources" and str(BuildingHud.MENUS[3]["id"]) == "search"), "top navigation separates Buildings, People, Resources and unified Card Search menus")  # Separate menus.
 	_hud._input(_key(KEY_U))  # Removed Units shortcut must do nothing.
 	_check(int(_hud.menu_open == 0), "pressing U no longer opens a Units menu")  # Shortcut removal.
 	_hud.toggle_menu("buildings")  # Open Buildings-only menu.

@@ -1,7 +1,8 @@
 extends Control  # Custom-drawn responsive building cards, category browser, resource bar and placement hints.
 class_name BuildingHud  # Global class name for the construction interface.
 
-const MENUS: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}]  # Separate top-level menus; Buildings contains only building cards.
+const MENUS: Array[Dictionary] = [{"id": "buildings", "label": "Buildings", "shortcut": KEY_B}, {"id": "people", "label": "People", "shortcut": KEY_P}, {"id": "resources", "label": "Resources", "shortcut": KEY_E}, {"id": "search", "label": "Card Search", "shortcut": KEY_C}]  # Separate top-level menus; the unified search menu is the only cross-category browser.
+const SEARCH_QUERY_MAX_LENGTH: int = 64  # Bound typed query size without limiting card names.
 const CARD_HEIGHT: float = 236.0  # Base card height in interface scale units.
 var FONT: Font = ThemeDB.fallback_font  # Default Godot font used for all custom-drawn text.
 const CREAM: Color = Color("f2e4c8")  # Warm parchment primary text.
@@ -17,6 +18,8 @@ const RESOURCE_COLORS: Dictionary = {"gold": Color("e2b64f"), "wood": Color("bd8
 var menu_open: int = 0  # Integer one while one of the separate navigation menus is open.
 var active_menu: String = "buildings"  # Active top-level menu: buildings, people, or resources.
 var selected_entry_id: String = ""  # Last inspected food, person or resource card.
+var search_query: String = ""  # Name text shared by every category in the single search menu.
+var search_category: String = CardCategory.ALL  # Active unified category filter.
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
@@ -101,6 +104,38 @@ func close_menu() -> void:  # Collapse the card browser.
 	queue_redraw()  # Repaint HUD without panel.
 
 
+# Applies clear/query editing for the single search bar before navigation shortcuts.
+func _handle_search_key(key: InputEventKey) -> int:  # Returns integer one when the key was consumed as text editing.
+	if key.ctrl_pressed or key.alt_pressed or key.meta_pressed:  # Leave modifier combos alone without closing browsing.
+		return 1  # Consume unsupported editor shortcuts while search is focused.
+	if key.keycode == KEY_BACKSPACE:  # Remove one character.
+		if not search_query.is_empty():  # Only edit existing text.
+			search_query = search_query.left(search_query.length() - 1)  # Trim last Unicode character.
+			_search_changed()  # Reset scroll and repaint matches instantly.
+		return 1  # Backspace never reaches map shortcuts.
+	if key.keycode == KEY_DELETE:  # Clear the whole query.
+		search_query = ""  # Empty search matches all names in active category.
+		_search_changed()  # Refresh results immediately.
+		return 1  # Delete consumed.
+	var code: int = key.unicode  # Text character supplied by keyboard layout.
+	if code >= 32 and code != 127 and search_query.length() < SEARCH_QUERY_MAX_LENGTH:  # Accept printable characters within bounded length.
+		search_query += char(code)  # Append typed character.
+		_search_changed()  # Update category-filtered name matches on the same event.
+		return 1  # Text input consumed.
+	return 1  # Keep every key inside focused search; Escape is handled before this call.
+
+
+# Immediately resets browsing offset and redraws after a query or category change.
+func _search_changed() -> void:  # Search and category filtering share this single update path.
+	scroll_row = 0  # Show first matching cards from the top.
+	selected_person_id = ""  # Avoid stale resident detail from previous filtered result.
+	_person_detail_buttons.clear()  # Clear old assignment hit targets.
+	selected_entry_id = ""  # Clear old resource/card inspection highlight.
+	if _manager != null:  # Clear instructions from previous menu state.
+		_manager.status_message = ""  # Empty-result message is drawn by the search menu itself.
+	queue_redraw()  # Recompute the shared CardIndex results and repaint instantly.
+
+
 # Handles separate menu opening, card browsing, scrolling and selection.
 func _input(event: InputEvent) -> void:  # Consume UI interactions before map placement receives them.
 	if _manager == null:  # Ignore input before configuration.
@@ -114,6 +149,10 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		return  # Motion is never consumed.
 	if event is InputEventKey and event.pressed and not event.echo:  # Keyboard shortcuts.
 		var key: InputEventKey = event as InputEventKey  # Typed key event.
+		if menu_open == 1 and active_menu == "search" and key.keycode != KEY_ESCAPE:  # Search bar owns text keys while open.
+			if _handle_search_key(key) == 1:  # Edit or consume typed character before menu shortcuts.
+				get_viewport().set_input_as_handled()  # Prevent B/P/E/C hotkeys from replacing typed letters.
+				return  # Search update already queued.
 		var handled_shortcut: int = 0  # Integer one when a navigation shortcut matched.
 		for menu_item: Dictionary in MENUS:  # Discover each navigation shortcut from shared data.
 			if key.keycode == int(menu_item["shortcut"]):  # Key belongs to a separate menu.
@@ -162,6 +201,12 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	if button.button_index != MOUSE_BUTTON_LEFT:  # Other mouse buttons while menu open are ignored.
 		return  # Leave untouched.
 	get_viewport().set_input_as_handled()  # Menu owns all left clicks while visible.
+	for filter_item: Variant in layout["filters"] as Array:  # Search-category chips update the unified result list immediately.
+		var filter: Dictionary = filter_item as Dictionary  # Chip layout record.
+		if (filter["rect"] as Rect2).has_point(button.position):  # Clicked this category filter.
+			search_category = CardCategory.normalize_filter(str(filter["id"]))  # Set validated category filter.
+			_search_changed()  # Reset scroll and repaint with combined category/query criteria.
+			return  # Category switch stays inside the open search menu.
 	if not selected_person_id.is_empty() and _person_detail_rect.has_point(button.position):  # Click inside resident detail panel.
 		_handle_person_detail_click(button.position)  # Route assignment buttons while keeping menu open.
 		queue_redraw()  # Repaint updated job, home and stat values.
@@ -194,10 +239,32 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 			return  # Done.
 
 
+# Computes the single search field and wrapping category chips inside the existing drawer.
+func _search_controls_layout(panel: Rect2, s: float) -> Dictionary:  # Shared geometry for drawing and click handling.
+	var inner: float = 16.0 * s  # Match menu horizontal padding.
+	var gap: float = 6.0 * s  # Spacing between category chips.
+	var field: Rect2 = Rect2(panel.position.x + inner, panel.position.y + 58.0 * s, panel.size.x - inner * 2.0, 42.0 * s)  # One name-search input across the drawer.
+	var chip_font: int = maxi(9, int(round(15.0 * s)))  # Readable filter label size.
+	var chip_height: float = 30.0 * s  # Category chip height.
+	var filters: Array[Dictionary] = []  # Ordered clickable category chips.
+	var x: float = field.position.x  # First chip aligns with search input.
+	var y: float = field.end.y + 7.0 * s  # Chips sit immediately below search bar.
+	for item: Dictionary in CardCategory.FILTERS:  # Exact requested categories and order.
+		var label: String = str(item["label"])  # Chip caption.
+		var chip_width: float = FONT.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, chip_font).x + 20.0 * s  # Fit caption with padding.
+		chip_width = minf(chip_width, field.size.x)  # Never exceed drawer width on tiny screens.
+		if x + chip_width > panel.end.x - inner and x > field.position.x:  # Wrap categories only when needed.
+			x = field.position.x  # Restart row at left edge.
+			y += chip_height + gap  # Move down one chip row.
+		filters.append({"id": str(item["id"]), "label": label, "rect": Rect2(x, y, chip_width, chip_height)})  # Store shared hit geometry.
+		x += chip_width + gap  # Advance to next category.
+	return {"field": field, "filters": filters, "bottom": y + chip_height}  # Bottom anchors card content below filters.
+
+
 # Computes responsive navigation buttons, resource pills and individual card rectangles.
 func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit testing.
 	if size.x <= 0.0 or size.y <= 0.0:  # Guard during initial layout.
-		return {"scale": 0.3, "nav": [], "pills": [], "panel": Rect2(), "content": Rect2(), "tabs": [], "cards": [], "row_height": 1.0}  # Empty safe layout.
+		return {"scale": 0.3, "nav": [], "pills": [], "panel": Rect2(), "content": Rect2(), "tabs": [], "filters": [], "search_field": Rect2(), "cards": [], "row_height": 1.0}  # Empty safe layout.
 	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # Full-screen HUD scale; map stays untouched beneath.
 	var margin: float = 24.0 * s  # Outer safe spacing.
 	var top_bar: Dictionary = _top_bar_layout(s)  # Shared navigation and resource geometry.
@@ -212,7 +279,15 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var footer_height: float = 34.0 * s  # Feedback line at panel bottom.
 	var inner: float = 16.0 * s  # Panel horizontal padding.
 	var tabs: Array[Rect2] = []  # No category tabs; each top-level menu shows its own single card type.
-	var content: Rect2 = Rect2(panel_x + inner, panel_y + header_height + 6.0 * s, panel_width - inner * 2.0, maxf(1.0, panel.size.y - header_height - footer_height - 6.0 * s))  # Scrollable card area inside the menu.
+	var search_field: Rect2 = Rect2()  # Search input geometry only for the unified search menu.
+	var filters: Array[Dictionary] = []  # Unified category chips only for the search menu.
+	var content_y: float = panel_y + header_height + 6.0 * s  # Default content starts after title strip.
+	if active_menu == "search":  # Unified all-card browser adds search input and category filters above cards.
+		var search_controls: Dictionary = _search_controls_layout(panel, s)  # Search bar and wrapping chips geometry.
+		search_field = search_controls["field"] as Rect2  # Store input rectangle for shared layout.
+		filters = search_controls["filters"] as Array[Dictionary]  # Store filter hit rectangles.
+		content_y = float(search_controls["bottom"]) + 6.0 * s  # Cards start below all search controls.
+	var content: Rect2 = Rect2(panel_x + inner, content_y, panel_width - inner * 2.0, maxf(1.0, panel.end.y - content_y - footer_height))  # Scrollable card area inside the menu.
 	var columns: int = 2 if content.size.x >= 260.0 * s else 1  # Two card columns when width permits.
 	var gap: float = 10.0 * s  # Gap between columns and rows.
 	var card_width: float = (content.size.x - gap * float(columns - 1)) / float(columns)  # Responsive individual card width.
@@ -222,6 +297,7 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var definitions: Array[BuildingDefinition] = []  # Building card records when Buildings is active.
 	var entries: Array[MenuEntry] = []  # Resource informational records for Resources menu.
 	var people: Array[Person] = []  # Live generated residents for the separate People menu.
+	var search_cards: Array[Dictionary] = []  # Unified matching records across every card type.
 	var item_count: int = 0  # Total records in active menu.
 	if active_menu == "buildings":  # Buildings menu contains building cards and nothing else.
 		definitions = _manager.catalog.get_all()  # Ordered building catalog.
@@ -229,6 +305,9 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	elif active_menu == "people":  # Separate People menu contains resident cards only.
 		people = _manager.population.get_people() if _manager.population != null else []  # Arrival-ordered residents.
 		item_count = people.size()  # Count individual people cards.
+	elif active_menu == "search":  # Single filtered and searched result pipeline for every category.
+		search_cards = _manager.card_index.search(search_query, search_category) if _manager.card_index != null else []  # Category and name query combine with AND.
+		item_count = search_cards.size()  # Count all cards matching both criteria.
 	else:  # Resources menu contains resource tracking cards only.
 		entries = _manager.menu_catalog.get_for_menu("resources")  # Data-driven resource entries.
 		item_count = entries.size()  # Count informational cards.
@@ -248,9 +327,19 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 				cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair layout with building data.
 			elif active_menu == "people":  # Real resident card record.
 				cards.append({"rect": rect, "person": people[card_index]})  # Pair layout with unique person.
+			elif active_menu == "search":  # Matching unified record reuses the existing card renderers.
+				var record: Dictionary = search_cards[card_index]  # Normalized card record.
+				var search_entry: Dictionary = {"rect": rect, "search_card": record}  # Include normalized metadata for tests and diagnostics.
+				if record.has("definition"):  # Building definition record.
+					search_entry["definition"] = record["definition"]  # Reuse building card drawing.
+				elif record.has("person"):  # Resident card record.
+					search_entry["person"] = record["person"]  # Reuse person card drawing.
+				else:  # Menu-backed food, unit or resource record.
+					search_entry["entry"] = record["entry"]  # Reuse existing entry card drawing.
+				cards.append(search_entry)  # Pair rect with typed renderer data.
 			else:  # Entry card record includes its MenuEntry.
 				cards.append({"rect": rect, "entry": entries[card_index]})  # Pair layout with entry data.
-	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
+	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "filters": filters, "search_field": search_field, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
 
 
 # Calculates navigation buttons and live resource pills, wrapping only when screen width requires it.
@@ -329,7 +418,7 @@ func _draw_top_bar(layout: Dictionary, s: float) -> void:  # Compact navigation 
 		var hovered: int = int(rect.has_point(_mouse_pos))  # Hover feedback.
 		var fill: Color = Color("76552b") if active == 1 else (Color("56412e") if hovered == 1 else Color("352a22"))  # Active, hover and idle fills.
 		_box(rect, fill, GOLD if active == 1 else Color("9a815e"), (2.0 if active == 1 else 1.2) * s, 9.0 * s)  # Separate floating button.
-		_text_centered(rect, str(nav_item["label"]), nav_fs, CREAM if active == 1 or hovered == 1 else Color("d7c5a7"))  # Navigation caption.
+		_text_centered(rect, _fit(str(nav_item["label"]), nav_fs, rect.size.x - 12.0 * s), nav_fs, CREAM if active == 1 or hovered == 1 else Color("d7c5a7"))  # Navigation caption fits its button on narrow screens.
 	var fs: int = maxi(10, int(round(19.0 * s)))  # Resource text size.
 	for item: Variant in layout["pills"] as Array:  # Draw live balances in compact pills.
 		var pill_data: Dictionary = item as Dictionary  # Pill layout record.
@@ -426,6 +515,8 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 	_text(Vector2(panel.position.x + inner + 6.0 * s, panel.position.y + 39.0 * s), _menu_title(), title_fs, CREAM)  # Current menu title.
 	var hint_fs: int = maxi(9, int(round(15.0 * s)))  # Small header hint font.
 	_text_right(panel.position.x + panel.size.x - inner - 6.0 * s, panel.position.y + 37.0 * s, "Esc to close", hint_fs, MUTED)  # Close shortcut.
+	if active_menu == "search":  # Unified browser draws its single search bar and category chips above cards.
+		_draw_search_controls(layout, s)  # Keep same panel/card design with shared controls.
 	var cards: Array[Dictionary] = layout["cards"] as Array[Dictionary]  # Visible card entries.
 	for entry: Dictionary in cards:  # Draw every visible card.
 		if entry.has("definition"):  # Building menu shows one card per building definition.
@@ -434,11 +525,48 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 			_draw_person_card(entry, s)  # Individual person card with dynamic name, age and skills.
 		else:  # Resources menu shows individual resource tracking cards.
 			_draw_entry_card(entry, s)  # One individual information card.
+	if active_menu == "search" and cards.is_empty():  # Clear feedback instead of a blank drawer.
+		var empty_area: Rect2 = layout["content"] as Rect2  # Area below search controls.
+		var empty_y: float = empty_area.position.y + minf(empty_area.size.y * 0.30, 140.0 * s)  # Centered near upper card result area.
+		var empty_title_fs: int = maxi(11, int(round(25.0 * s)))  # Empty-state heading size.
+		var empty_body_fs: int = maxi(9, int(round(15.0 * s)))  # Empty-state explanation size.
+		_text_centered(Rect2(empty_area.position.x, empty_y - 24.0 * s, empty_area.size.x, 42.0 * s), _fit("No cards found", empty_title_fs, empty_area.size.x), empty_title_fs, CREAM)  # Heading.
+		_text_centered(Rect2(empty_area.position.x, empty_y + 20.0 * s, empty_area.size.x, 36.0 * s), _fit(_search_empty_message(), empty_body_fs, empty_area.size.x), empty_body_fs, MUTED)  # Show category and query clearly.
 	var footer_y: float = panel.end.y - 14.0 * s  # Status line inside panel bottom.
 	if not _manager.status_message.is_empty():  # Feedback for locked/unaffordable clicks or save issues.
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _fit(_manager.status_message, maxi(8, int(round(15.0 * s))), panel.size.x - inner * 2.0), maxi(8, int(round(15.0 * s))), GOLD)  # Show latest message.
 	elif (layout["content"] as Rect2).end.y + float(layout["row_height"]) < panel.end.y - 34.0 * s:  # Hint about browsing when room remains.
 		_text(Vector2(panel.position.x + inner + 4.0 * s, footer_y), _menu_hint(), maxi(8, int(round(15.0 * s))), MUTED)  # Friendly instruction for active menu.
+
+
+# Draws the single search field and every category filter inside the drawer header.
+func _draw_search_controls(layout: Dictionary, s: float) -> void:  # No separate per-category search field.
+	var field: Rect2 = layout["search_field"] as Rect2  # Shared input rectangle.
+	_box(field, Color("17120f"), GOLD if not search_query.is_empty() else Color("806b50"), 1.5 * s, 7.0 * s)  # Search input keeps drawer palette.
+	var input_fs: int = maxi(10, int(round(18.0 * s)))  # Typed text size.
+	var input_text: String = search_query + "|" if not search_query.is_empty() else "Search all cards by name..."  # Caret or placeholder.
+	var input_color: Color = CREAM if not search_query.is_empty() else MUTED  # Distinguish typed query from hint.
+	_text(Vector2(field.position.x + 12.0 * s, field.position.y + field.size.y * 0.5 + float(input_fs) * 0.34), _fit(input_text, input_fs, field.size.x - 24.0 * s), input_fs, input_color)  # Render focused name query.
+	var chip_fs: int = maxi(9, int(round(15.0 * s)))  # Category caption size.
+	for filter_item: Variant in layout["filters"] as Array:  # Draw all categories in requested order.
+		var filter: Dictionary = filter_item as Dictionary  # Chip layout data.
+		var rect: Rect2 = filter["rect"] as Rect2  # Chip bounds.
+		var selected: int = int(str(filter["id"]) == search_category)  # Active filter state.
+		var hovered: int = int(rect.has_point(_mouse_pos))  # Hover state.
+		var fill: Color = Color("76552b") if selected == 1 else (Color("423328") if hovered == 1 else Color("30251e"))  # Match existing tab palette.
+		var border: Color = GOLD if selected == 1 else (Color("927654") if hovered == 1 else Color("554432"))  # Active/hover/default border.
+		_box(rect, fill, border, (1.8 if selected == 1 else 1.0) * s, 7.0 * s)  # Individual category chip.
+		_text_centered(rect, _fit(str(filter["label"]), chip_fs, rect.size.x - 8.0 * s), chip_fs, CREAM if selected == 1 else Color("d4c4aa"))  # Category caption.
+
+
+# Builds a plain empty-state explanation from the one active category and query.
+func _search_empty_message() -> String:  # Explain why the unified result list is empty.
+	var category_label: String = CardCategory.label_for(search_category)  # Active filter label.
+	var scope: String = "any category" if search_category == CardCategory.ALL else category_label  # Readable scope for All versus one category.
+	var trimmed_query: String = search_query.strip_edges()  # Ignore padding spaces.
+	if trimmed_query.is_empty():  # Category itself currently has no card records.
+		return "No cards in %s yet." % scope  # Clear category empty state.
+	return "No cards match \"%s\" in %s." % [trimmed_query, scope]  # Show both criteria in AND search.
 
 
 # Draws one complete reusable building card with image, name, description, cost, size and unlock state.
@@ -847,6 +975,8 @@ func _menu_title() -> String:  # Header labels distinguish the navigation destin
 		return "RESOURCES"  # Resources title.
 	if active_menu == "people":  # Separate resident roster menu.
 		return "PEOPLE"  # People title.
+	if active_menu == "search":  # Unified all-card browser.
+		return "CARD SEARCH"  # Search title.
 	return "BUILDINGS"  # Buildings-only menu title.
 
 
@@ -856,6 +986,8 @@ func _menu_hint() -> String:  # Helpful navigation instruction without affecting
 		return "Inspect each stored resource and treasury balance."  # Explain resource cards.
 	if active_menu == "people":  # Population roster guidance.
 		return "New people arrive over time. Click a person card to inspect and assign work or housing."  # Explain person cards.
+	if active_menu == "search":  # Unified search guidance.
+		return "Type a card name and choose a category; both filters combine instantly."  # Explain single combined search.
 	return "Select an available building card to place it on the map."  # Buildings-only placement guidance.
 
 

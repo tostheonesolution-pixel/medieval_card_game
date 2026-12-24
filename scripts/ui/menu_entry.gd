@@ -3,6 +3,7 @@ class_name MenuEntry  # Global class name for non-building navigation card conte
 
 var id: String  # Stable identifier for this menu entry.
 var menu_id: String  # Owning navigation menu: food, people, or resources.
+var card_category: String  # Unified search category derived from the owning card type.
 var display_name: String  # Player-facing card title.
 var description: String  # Short informational text shown on the card.
 var icon: String  # Procedural icon style drawn inside this card.
@@ -21,6 +22,7 @@ var grid_size: Vector2i  # Footprint width and height in map grid cells once pla
 func _init(data: Dictionary) -> void:  # Build an entry independently from UI drawing code.
 	id = str(data.get("id", ""))  # Read stable identifier.
 	menu_id = str(data.get("menu", ""))  # Read owning menu identifier.
+	card_category = str(data.get("category", CardCategory.from_menu(menu_id)))  # Read explicit category or classify legacy entries automatically.
 	display_name = str(data.get("name", "Unnamed"))  # Read display title.
 	description = str(data.get("description", ""))  # Read card description.
 	icon = str(data.get("icon", "grain"))  # Read procedural icon type.
