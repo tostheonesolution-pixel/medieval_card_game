@@ -30,6 +30,16 @@ func _find_site(definition: BuildingDefinition, turns: int) -> Vector2i:  # Sear
 	return Vector2i(-999, -999)  # Sentinel for failure.
 
 
+# Finds a legal zero-cost deployment site for a visitor unit template.
+func _find_visitor_unit_site(entry: MenuEntry) -> Vector2i:  # Scan existing terrain with real entry validation.
+	for radius: int in range(0, 48):  # Expanding search.
+		for oy: int in range(-radius, radius + 1):  # Rows.
+			for ox: int in range(-radius, radius + 1):  # Columns.
+				if int(_manager.evaluate_entry_placement(entry, 64 + ox, 64 + oy)["valid"]) == 1:  # Valid unused land.
+					return Vector2i(64 + ox, 64 + oy)  # Return site.
+	return Vector2i(-999, -999)  # Failure sentinel.
+
+
 # Clicks one point through the HUD input callback.
 func _click(position: Vector2) -> void:  # Simulate actual menu hit testing.
 	var motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Hover first.
@@ -64,6 +74,8 @@ func _run_all() -> void:  # Complete people and population regression.
 	_check(int(not solo.person_name.is_empty() and solo.age > 0), "new person has a unique generated name and age")  # Identity.
 	_check(int(solo.job.is_empty() and solo.housing_id.is_empty()), "resident has no automatic job or housing")  # Player control.
 	_check(int(state.last_event.contains(solo.person_name) and state.last_event.contains("alone")), "arrival notice tells the player who arrived alone")  # Arrival feedback.
+	var first_gift: Dictionary = state.visitor_units[0] if state.visitor_units.size() == 1 else {}  # Visitor unit inventory after first visit.
+	_check(int(first_gift.get("unit_id", "") == "spearman" and str(first_gift.get("visitor_name", "")) == solo.person_name and (first_gift.get("cost", {}) as Dictionary).is_empty()), "visiting person grants a free visitor-sourced unit card with no purchase cost")  # Visitor gift grant.
 	var ranked: Array[String] = solo.get_ranked_jobs()  # Strength ordering.
 	_check(int(ranked[0] == solo.talent and int(solo.skills[solo.talent]) >= 84 and int(solo.skills[ranked[ranked.size() - 1]]) <= 32), "talent matches the strongest skill and each person has clear weaknesses")  # Strengths and weaknesses.
 	_check(int(not solo.passion.is_empty() and solo.skills.has(solo.passion) and solo.skills.size() == JobCatalog.JOB_IDS.size()), "passion is a valid calling and every person has a full varied skill profile")  # Passion and skill breadth.
@@ -75,6 +87,7 @@ func _run_all() -> void:  # Complete people and population regression.
 	_check(int(family_person != null and family_person.arrived_with_family == 1 and family_person.family_size >= 3 and family_person.get_family_status().contains("family")), "next arrival can be a family and is explicitly shown as arriving with family")  # Family status.
 	var family_members: Array[Person] = state.get_family_members(family_person.family_id) if family_person != null else []  # Relatives.
 	_check(int(family_members.size() == family_person.family_size and family_members.size() >= 3), "family arrival creates the announced number of related residents")  # Family group.
+	_check(int(state.visitor_units.size() == 2 and state.visitor_units[1].get("unit_id", "") == "archer" and str(state.visitor_units[1].get("visitor_name", "")) == family_person.person_name and (state.visitor_units[1].get("cost", {}) as Dictionary).is_empty()), "family visit adds another free unit gift credited to the visiting person")  # Second visitor gift.
 	_check(int(state.last_event.contains("family") and state.last_event.contains(str(family_person.family_size))), "family arrival notice announces the family and group size")  # Family feedback.
 	var unique_names: Dictionary = {}  # Name uniqueness set.
 	var unique_strength_profiles: Dictionary = {}  # Skill-profile variety.
@@ -95,7 +108,7 @@ func _run_all() -> void:  # Complete people and population regression.
 	var saved_population: Dictionary = state.save_data()  # Save pure state.
 	var restored_population: PopulationState = PopulationState.new()  # Fresh restore target.
 	restored_population.load_data(saved_population)  # Rebuild from saved data.
-	_check(int(restored_population.people.size() == state.people.size() and restored_population.get_people()[0].person_name == solo.person_name and restored_population.time_until_next_arrival == state.time_until_next_arrival), "population arrivals, identities and timers survive serialization")  # Save load pure.
+	_check(int(restored_population.people.size() == state.people.size() and restored_population.get_people()[0].person_name == solo.person_name and restored_population.time_until_next_arrival == state.time_until_next_arrival and restored_population.visitor_units.size() == 2 and restored_population.unit_serial == state.unit_serial), "population arrivals, identities, timers and visitor unit gifts survive serialization")  # Save load pure.
 
 	_world = WorldRoot.new()  # Real existing map for integration.
 	get_root().add_child(_world)  # Generate once.
@@ -115,6 +128,19 @@ func _run_all() -> void:  # Complete people and population regression.
 	_check(int(_manager.confirm_placement() == 1), "house placed before population assignments")  # Place house.
 	var house: PlacedBuilding = _manager.placed.values()[0] as PlacedBuilding  # Under-construction house.
 	_check(int(_manager.get_housing_options().is_empty() and _manager.assign_person_housing(first_person.uid, house.uid, 0) == 0 and first_person.housing_id.is_empty()), "unfinished residential building cannot be assigned as housing")  # Construction gate.
+	_check(int(_manager.population.visitor_units.size() == 1 and _manager.menu_catalog.get_by_id("spearman").placeable == 0 and _manager.menu_catalog.get_by_id("spearman").cost.is_empty()), "first visitor brings one free unit card and unit catalog templates are not purchasable")  # Visitor unit inventory.
+	var visitor_gift_uid: String = str(_manager.population.visitor_units[0]["uid"])  # Remember which visitor gift will be deployed.
+	var unit_template: MenuEntry = _manager.menu_catalog.get_by_id("spearman")  # Spearman template for zero-cost placement.
+	var gold_before_unit: int = int(_manager.bank.resources["gold"])  # Treasury before free deployment.
+	var wood_before_unit: int = int(_manager.bank.resources["wood"])  # Timber before free deployment.
+	_check(int(_manager.select_entry("spearman") == 0 and _manager.placement_active == 0), "unit cannot be bought or placed directly through ordinary catalog selection")  # No shop bypass.
+	_check(int(_manager.select_unit_grant(visitor_gift_uid) == 1 and _manager.placement_active == 1 and _manager.selected_entry == unit_template), "player can select the visitor-provided unit card for deployment")  # Visitor unit selected.
+	_manager.update_preview_at_world(TerrainProfile.ISLAND_ORIGIN + Vector2(48.0, 48.0))  # Invalid ocean target.
+	_check(int(_manager.preview_valid == 0 and _manager.confirm_placement() == 0 and _manager.population.visitor_units.size() == 1 and _manager.deployed.is_empty()), "invalid unit placement spends neither the visitor gift nor resources")  # Validation keeps gift.
+	var unit_site: Vector2i = _find_visitor_unit_site(unit_template)  # Find legal unit card footprint.
+	_manager.update_preview_at_world(TerrainProfile.ISLAND_ORIGIN + (Vector2(unit_site) + Vector2(1.0, 1.0)) * BuildingCatalog.GRID_SIZE)  # Center 2x2 unit preview.
+	_check(int(_manager.preview_valid == 1 and _manager.confirm_placement() == 1), "valid visitor unit card deploys successfully onto the map")  # Unit deployment.
+	_check(int(_manager.deployed.size() == 1 and _manager.population.visitor_units.is_empty() and int(_manager.bank.resources["gold"]) == gold_before_unit and int(_manager.bank.resources["wood"]) == wood_before_unit and _manager.status_message.begins_with("Deployed")), "visitor unit deployment consumes the gift card at zero resource cost and appears on the map")  # Free unit.
 	_manager._process(cottage.build_seconds)  # Advance real simulation through construction and arrivals.
 	_check(int(house.construction_progress >= 1.0 and _manager.get_housing_options().size() == 1), "finished residential building becomes a player-selectable home")  # Completed housing.
 	_check(int(first_person.housing_id.is_empty() and first_person.job.is_empty()), "finished housing is available but people still do not choose it themselves")  # No auto housing.
@@ -150,6 +176,15 @@ func _run_all() -> void:  # Complete people and population regression.
 	_manager.reload_from_disk()  # Restore through actual game save.
 	var reloaded_first: Person = _manager.population.get_person(first_person.uid)  # Same person by stable uid.
 	_check(int(reloaded_first != null and reloaded_first.job == job_before and reloaded_first.housing_id == housing_before), "player-assigned job and housing persist for each resident")  # Assignments loaded.
+	var unit_deployed_ok: int = 0  # Check deployed visitor unit restored without returning gift.
+	var consumed_gift_returned: int = 0  # Ensure consumed unit earned no duplicate inventory after reload.
+	for entity: Variant in _manager.deployed.values():  # Inspect persistent deployed cards.
+		if (entity as PlacedEntity).entry_id == "spearman" and (entity as PlacedEntity).category == "units":  # Visitor-deployed spearman.
+			unit_deployed_ok = 1  # Found on map.
+	for gift: Variant in _manager.population.visitor_units:  # Inspect restored unspent inventory.
+		if str((gift as Dictionary).get("uid", "")) == visitor_gift_uid:  # Spent gift reappeared.
+			consumed_gift_returned = 1  # Failure.
+	_check(int(unit_deployed_ok == 1 and consumed_gift_returned == 0), "deployed visitor unit persists on the map and consumed gift is not restored")  # Unit persistence.
 	var reloaded_family_same: int = 1  # Verify family assignments restored.
 	for relative: Person in family_before:  # All relatives should still share home.
 		var restored_relative: Person = _manager.population.get_person(relative.uid)  # Locate relative by uid.

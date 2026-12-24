@@ -3,6 +3,7 @@ class_name PopulationState  # Global class name for kingdom residents.
 
 const FIRST_NAMES: Array[String] = ["Aldric", "Mira", "Tomas", "Bryn", "Elara", "Rowan", "Cedric", "Isolde", "Garrick", "Maeve", "Darian", "Willa", "Oswin", "Freya", "Lucan", "Tessa", "Baldwin", "Maren", "Ansel", "Edith", "Corin", "Sera", "Harlan", "Nessa", "Orrin", "Yvaine", "Doran", "Petra", "Leif", "Maud", "Anselm", "Rhea", "Torin", "Sabine", "Edric", "Liora", "Gareth", "Nora", "Crispin", "Alina"]  # Names pooled for unique residents.
 const FAMILY_NAMES: Array[String] = ["Ashford", "Briarwood", "Caldwell", "Dunmore", "Eastwick", "Fairbrook", "Greymoor", "Hartley", "Ironwood", "Kendrick", "Larkspur", "Marlowe", "Northgate", "Oakenshield", "Pendragon", "Quill", "Ravenscroft", "Stonewell", "Thornbury", "Underhill", "Vale", "Westerly", "Yarrow", "Bramwell"]  # Surnames for alone arrivals and families.
+const VISITOR_UNIT_IDS: Array[String] = ["spearman", "archer", "knight"]  # Visitor-gifted unit types cycle over time.
 
 var people: Dictionary = {}  # O(1) uid to Person.
 var order: Array[String] = []  # Arrival order for roster cards.
@@ -14,6 +15,8 @@ var _rng_state: int = 987654321  # Deterministic 31-bit LCG state saved with the
 var last_event: String = ""  # Latest arrival notice for HUD feedback.
 var event_serial: int = 0  # Increments whenever a new group arrives.
 var _used_names: Dictionary = {}  # O(1) uniqueness guard for full names.
+var visitor_units: Array[Dictionary] = []  # Unit cards granted by visiting people, waiting to deploy for free.
+var unit_serial: int = 0  # Monotonic visitor-gift identifier.
 
 
 # Initializes a fresh settlement with no automatic housing or jobs.
@@ -33,6 +36,27 @@ func _reset_defaults() -> void:  # Provide deterministic new-save behavior.
 	_rng_state = 987654321  # Stable initial entropy state.
 	last_event = ""  # No arrival yet.
 	event_serial = 0  # No events yet.
+	visitor_units.clear()  # No unit gifts before visitors arrive.
+	unit_serial = 0  # Reset gift ids.
+
+
+# Records one free unit card brought by a specific visiting person.
+func _grant_visitor_unit(visitor: Person) -> Dictionary:  # Units are gifts from visitors, never purchases.
+	unit_serial += 1  # Advance unique gift id.
+	var unit_id: String = VISITOR_UNIT_IDS[(unit_serial - 1) % VISITOR_UNIT_IDS.size()]  # Cycle available visitor unit kinds.
+	var grant: Dictionary = {"uid": "visitor_unit_%04d" % unit_serial, "unit_id": unit_id, "visitor_uid": visitor.uid, "visitor_name": visitor.person_name, "cost": {}}  # No purchase cost is ever attached.
+	visitor_units.append(grant)  # Queue card for player's Units menu.
+	return grant  # Return newly recorded visitor gift.
+
+
+# Removes one visitor-gifted unit card when successfully deployed.
+func consume_visitor_unit(uid: String) -> Dictionary:  # Claim the specific gift selected by the player.
+	for index: int in range(visitor_units.size()):  # Locate stable gift uid.
+		if str(visitor_units[index]["uid"]) == uid:  # Exact visitor unit.
+			var grant: Dictionary = visitor_units[index]  # Keep details for deployment.
+			visitor_units.remove_at(index)  # Remove from available inventory.
+			return grant  # Return consumed visitor gift.
+	return {}  # Missing or already consumed.
 
 
 # Returns one deterministic random unit value while updating persistent generator state.
@@ -111,7 +135,8 @@ func _arrive_alone() -> void:  # Single-person arrival.
 	var surname: String = FAMILY_NAMES[_rand_int(0, FAMILY_NAMES.size() - 1)]  # Choose surname.
 	var age: int = _rand_int(19, 58)  # Adult working age.
 	var person: Person = _create_person(first, surname, age, "", "", 0, 1)  # No family id and family status alone.
-	last_event = "%s arrived alone and joined the kingdom." % person.person_name  # Clearly announce single arrival.
+	_grant_visitor_unit(person)  # Solo visitor brings one free unit card.
+	last_event = "%s arrived alone and joined the kingdom. Their visit brought a unit card for the Units menu." % person.person_name  # Clearly announce single arrival and visitor gift.
 	event_serial += 1  # Notify UI of new residency.
 
 
@@ -131,7 +156,8 @@ func _arrive_family() -> void:  # Family-group arrival with shared surname.
 	for child_index: int in range(size - 2):  # Remaining members are children.
 		var child_first: String = FIRST_NAMES[_rand_int(0, FIRST_NAMES.size() - 1)]  # Child given name.
 		_create_person(child_first, surname, _rand_int(3, 16), family_id, surname, 1, size)  # Child shares family identity.
-	last_event = "New arrivals: the %s family (%d) joined the kingdom." % [surname, size]  # Announce family arrival.
+	_grant_visitor_unit(head)  # First visiting parent brings one free unit card with the family.
+	last_event = "New arrivals: the %s family (%d) joined the kingdom. Their visit brought a unit card for the Units menu." % [surname, size]  # Announce family arrival and visitor gift.
 	event_serial += 1  # Notify UI.
 
 
@@ -197,7 +223,7 @@ func save_data() -> Dictionary:  # Export population into the existing game save
 	for uid: String in order:  # Persist arrival order.
 		if people.has(uid):  # Skip corrupt references.
 			rows.append((people[uid] as Person).to_save_data())  # Append persistent person.
-	return {"version": 1, "people": rows, "next_person_id": next_person_id, "family_serial": family_serial, "arrival_group_index": arrival_group_index, "time_until_next_arrival": time_until_next_arrival, "rng_state": _rng_state, "last_event": last_event, "event_serial": event_serial}  # Plain JSON-compatible state.
+	return {"version": 1, "people": rows, "next_person_id": next_person_id, "family_serial": family_serial, "arrival_group_index": arrival_group_index, "time_until_next_arrival": time_until_next_arrival, "rng_state": _rng_state, "last_event": last_event, "event_serial": event_serial, "visitor_units": visitor_units.duplicate(), "unit_serial": unit_serial}  # Plain JSON-compatible state.
 
 
 # Restores population from save data while keeping backward-compatible defaults.
@@ -224,3 +250,20 @@ func load_data(data: Dictionary) -> void:  # Rebuild persistent population.
 	_rng_state = int(data.get("rng_state", 987654321)) & 0x7fffffff  # Restore deterministic generator.
 	last_event = str(data.get("last_event", ""))  # Restore latest notice.
 	event_serial = int(data.get("event_serial", 0))  # Restore notice serial.
+	visitor_units.clear()  # Start gift inventory empty before restoring.
+	unit_serial = maxi(0, int(data.get("unit_serial", 0)))  # Restore unique gift allocator.
+	if data.has("visitor_units"):  # New saves persist unspent visitor-gifted units.
+		for entry: Variant in data.get("visitor_units", []) as Array:  # Restore each available unit card.
+			if not (entry is Dictionary):  # Skip malformed row.
+				continue  # Keep other gifts.
+			var grant: Dictionary = entry as Dictionary  # Read saved grant.
+			if str(grant.get("uid", "")).is_empty() or not VISITOR_UNIT_IDS.has(str(grant.get("unit_id", ""))):  # Validate unit template.
+				continue  # Ignore unknown templates.
+			var restored: Dictionary = grant.duplicate()  # Detached plain dictionary.
+			restored["cost"] = {}  # Visitor units never carry a purchase cost.
+			visitor_units.append(restored)  # Restore inventory gift.
+			unit_serial = maxi(unit_serial, int(str(grant.get("uid", "visitor_unit_0000")).get_slice("_", 2)))  # Never reuse consumed ids.
+	elif not order.is_empty():  # Old population saves predate visitor gifts.
+		var recent_visitor: Person = people.get(order[order.size() - 1], null) as Person  # Most recent arrival becomes credit for one pending visitor unit.
+		if recent_visitor != null:  # Valid visiting resident.
+			_grant_visitor_unit(recent_visitor)  # Backward-compatible one-time unit gift for existing save.

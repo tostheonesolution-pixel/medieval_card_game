@@ -55,6 +55,15 @@ func _entry_ids() -> Array[String]:  # Inspect card contents.
 	return ids  # Return ids.
 
 
+# Returns visible visitor-gifted unit template ids in layout order.
+func _unit_ids() -> Array[String]:  # Inspect free unit card contents.
+	var ids: Array[String] = []  # Result list.
+	for card: Dictionary in _hud._layout()["cards"] as Array:  # Walk visible cards.
+		if card.has("unit"):  # Visitor-gift card.
+			ids.append(str((card["unit"] as Dictionary)["unit_id"]))  # Collect unit template id.
+	return ids  # Return unit ids.
+
+
 # Finds a legal site for the currently selected entry card near the island center.
 func _find_entry_site() -> Vector2i:  # Scan existing map with production validation.
 	var entry: MenuEntry = _manager.selected_entry  # Selected placeable entry.
@@ -85,7 +94,7 @@ func _select_and_place_first_card() -> int:  # Exercise menu selection and map p
 		return 0  # Failure.
 	if _manager.confirm_placement() != 1:  # Place the card.
 		return 0  # Failure.
-	if int(_manager.bank.resources["gold"]) != before - int(entry.cost["gold"]):  # Check one gold deduction.
+	if int(_manager.bank.resources["gold"]) != before - int(entry.cost.get("gold", 0)):  # Check deduction, which is zero for visitor units.
 		return 0  # Failure.
 	return 1  # Selected and placed successfully.
 
@@ -167,11 +176,17 @@ func _run_all() -> void:  # Full regression using real generated map.
 		_check(int(info.menu_id == "food" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "food card has its own icon, name, details, cost and Place action: " + info.id)  # Food card.
 	_check(int(_select_and_place_first_card() == 1), "selecting a food card enters placement and confirms as an individual map card")  # Place Grain.
 	_hud._input(_key(KEY_U))  # Open Units category directly.
-	_check(int(_hud.menu_open == 1 and _hud.build_category == "units" and _entry_ids() == ["spearman", "archer", "knight"]), "Units category displays individual unit cards")  # Unit cards.
+	var available_units_before: int = _manager.population.visitor_units.size()  # Count visitor gifts waiting.
+	_check(int(_hud.menu_open == 1 and _hud.build_category == "units" and available_units_before > 0 and _unit_ids().size() == available_units_before and _unit_ids()[0] == "spearman"), "Units category displays only unit cards brought by visiting people")  # Gift inventory.
 	for card: Variant in _hud._layout()["cards"] as Array:  # Unit card contract.
-		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Unit data.
-		_check(int(info.menu_id == "units" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "unit card has its own icon, name, details, cost and Place action: " + info.id)  # Unit card.
-	_check(int(_select_and_place_first_card() == 1), "selecting a unit card enters placement and confirms as an individual map card")  # Place Spearman.
+		var grant: Dictionary = (card as Dictionary)["unit"] as Dictionary  # Visitor gift data.
+		var info: MenuEntry = _manager.menu_catalog.get_by_id(str(grant["unit_id"]))  # Unit template data.
+		_check(int(info.menu_id == "units" and info.placeable == 0 and info.cost.is_empty() and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Deploy" and not str(grant["visitor_name"]).is_empty()), "unit card has its own icon, visitor source and free Deploy action with no purchase cost: " + info.id)  # Unit card.
+	var gold_before_unit: int = int(_manager.bank.resources["gold"])  # Remember treasury before free deployment.
+	var grants_before_deploy: int = _manager.population.visitor_units.size()  # Remember gift count.
+	_check(int(_manager.select_entry("spearman") == 0 and _manager.placement_active == 0), "unit templates cannot be selected directly from the catalog as purchases")  # Buying path blocked.
+	_check(int(_select_and_place_first_card() == 1), "selecting a visitor unit card enters placement and confirms as an individual map card")  # Deploy Spearman.
+	_check(int(int(_manager.bank.resources["gold"]) == gold_before_unit and _manager.population.visitor_units.size() == grants_before_deploy - 1 and _manager.selected_unit_grant_uid.is_empty()), "deploying a visitor unit consumes its gift card and deducts no resources")  # Free visitor unit.
 	_check(int(_manager.deployed.size() == 2 and _manager.occupancy.size() == 8 and _manager.placed.size() == 0), "food and unit cards persist on the independent map while real people remain roster residents")  # Deployed cards.
 	var categories_present: Dictionary = {}  # Check each placed category.
 	for item: Variant in _manager.deployed.values():  # Inspect placed entity records.
