@@ -13,6 +13,7 @@ var catalog: BuildingCatalog = null  # Reusable building definitions separated f
 var menu_catalog: MenuCatalog = null  # Reusable food, people and resource card definitions separated from UI.
 var bank: BankState = null  # Persistent economy for construction resources.
 var save_store: GameSaveStore = null  # Documents/My Games save backend with test override support.
+var population: PopulationState = null  # Persistent roster of real people with arrivals, skills, jobs and homes.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
 var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
@@ -32,6 +33,9 @@ var _attached: int = 0  # Integer one after the construction layer is live.
 var _next_uid: int = 1  # Monotonic suffix for newly placed building ids.
 var _next_entity_uid: int = 1  # Monotonic suffix for newly placed non-building card ids.
 var _save_progress_accumulator: float = 0.0  # Seconds since last periodic mid-construction save.
+var _population_ui_accumulator: float = 0.0  # Accumulates real seconds between live need-bar repaints.
+var _population_save_accumulator: float = 0.0  # Accumulates real seconds between population autosaves.
+var _last_population_event_serial: int = 0  # Tracks arrival notices already announced in HUD.
 var _cursor_world: Vector2 = TerrainProfile.WORLD_CENTER  # Latest world-space mouse target used for rotation refresh.
 var _layer: BuildingPlacementLayer = null  # World-space 2D renderer for placed buildings and previews.
 var _hud: BuildingHud = null  # Screen-space card menu and construction HUD.
@@ -64,6 +68,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	catalog = BuildingCatalog.new()  # Load reusable building definitions separately from UI.
 	menu_catalog = MenuCatalog.new()  # Load reusable food, people and resource definitions separately from UI.
 	bank = BankState.new()  # Start with a clean economy before loading saved values.
+	population = PopulationState.new()  # Fresh residents and timed arrivals before loading saved population.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
 	deployed.clear()  # Clear placed people, food, and units first.
@@ -71,6 +76,9 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	_next_uid = 1  # Reset instance id counter for deterministic new uids.
 	_next_entity_uid = 1  # Reset card entity id counter.
 	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
+	_population_ui_accumulator = 0.0  # Reset live population repaint timer.
+	_population_save_accumulator = 0.0  # Reset population autosave timer.
+	_last_population_event_serial = population.event_serial  # Avoid replaying old arrival notices.
 	placement_active = 0  # Start outside placement mode.
 	selected_definition = null  # Start with no selected building.
 	selected_entry = null  # Start with no selected non-building item.
@@ -118,6 +126,7 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 func _process(delta: float) -> void:  # Update every rendered frame.
 	if _attached == 0:  # Wait until attached to the existing world.
 		return  # Nothing to advance yet.
+	_advance_population(delta)  # People arrive and needs change continuously.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
 	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null:  # Update active preview target.
 		update_preview_at_world(camera.get_global_mouse_position())  # Follow the mouse cursor over the existing map.
@@ -151,6 +160,30 @@ func _advance_construction(delta: float) -> void:  # Real-time construction stag
 		_save_progress_accumulator = 0.0  # Reset autosave timer.
 		save_state()  # Keep mid-construction progress and completion durable.
 	_refresh_visuals()  # Repaint stages, scaffolding, progress bars and hover previews.
+
+
+# Advances population arrival timing and needs, announcing new arrivals and persisting changes.
+func _advance_population(delta: float) -> void:  # Real-time population driver.
+	if population == null or delta <= 0.0:  # Guard detached or zero-time tick.
+		return  # Nothing to advance.
+	var changed: int = population.advance(delta)  # Advance arrivals and individual energy/hunger.
+	if changed == 0:  # No residents or changes yet.
+		return  # Skip redraw/save work.
+	_population_ui_accumulator += delta  # Accumulate UI cadence.
+	_population_save_accumulator += delta  # Accumulate autosave cadence.
+	var arrival_changed: int = int(population.event_serial != _last_population_event_serial)  # New group notice awaiting display.
+	if arrival_changed == 1:  # New people joined since previous frame.
+		_last_population_event_serial = population.event_serial  # Mark this notice as announced.
+		status_message = population.last_event  # Show alone or family arrival feedback.
+		_refresh_visuals()  # New people cards and status appear immediately.
+		save_state()  # Persist arrivals immediately.
+		_population_save_accumulator = 0.0  # Reset autosave timer.
+	elif _population_ui_accumulator >= 0.5:  # Periodic repaint for changing energy and hunger bars.
+		_refresh_hud_only()  # Update person cards/details without redrawing world layer.
+		_population_ui_accumulator = 0.0  # Reset repaint cadence.
+	if _population_save_accumulator >= 5.0:  # Persist need drift periodically.
+		_population_save_accumulator = 0.0  # Reset cadence before writing.
+		save_state()  # Persist residents and all shared game state.
 
 
 # Handles placement confirmation, cancellation and rotation from the world-space input bridge inside the game viewport.
@@ -453,7 +486,7 @@ func save_state() -> int:  # Save every construction change immediately.
 	var entity_rows: Array = []  # JSON array of placed people, food, and unit cards.
 	for item: Variant in deployed.values():  # Preserve deployed individual cards.
 		entity_rows.append((item as PlacedEntity).to_save_data())  # Append serializable entity data.
-	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows})  # Write buildings and deployed cards atomically.
+	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows, "population": population.save_data() if population != null else {}})  # Persist economy, buildings, deployed cards and real residents atomically.
 	if saved == 0:  # Surface persistence failure without discarding the placed building.
 		status_message = "Warning: save file could not be written"  # Tell the player.
 	return saved  # Return persistence result.
@@ -465,6 +498,8 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 	if data.is_empty():  # Fresh game keeps starting resources.
 		return  # No saved buildings to restore.
 	bank.apply_save_data(data.get("bank", {}) as Dictionary)  # Restore economy first.
+	population.load_data(data.get("population", {}) as Dictionary)  # Restore residents, skills, assignments and arrivals.
+	_last_population_event_serial = population.event_serial  # Do not replay already-announced arrivals on reload.
 	var rows: Array = data.get("buildings", []) as Array  # Read placed building array.
 	for entry: Variant in rows:  # Restore each saved building independently.
 		if not (entry is Dictionary):  # Ignore malformed entries safely.
@@ -499,6 +534,10 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	_next_uid = 1  # Reset id allocator before restore.
 	_next_entity_uid = 1  # Reset entity id allocator.
 	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
+	population = PopulationState.new()  # Clear old residents before restoring saved population.
+	_population_ui_accumulator = 0.0  # Reset need-bar repaint timer.
+	_population_save_accumulator = 0.0  # Reset population autosave timer.
+	_last_population_event_serial = 0  # Reset arrival notice tracking.
 	_load_persisted_state()  # Reload saved bank and buildings.
 	_refresh_visuals()  # Redraw restored buildings and cards.
 
@@ -518,7 +557,7 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
 
 
 # Returns how many placed buildings are still actively under construction.
@@ -545,3 +584,87 @@ func get_hovered_card(world_position: Vector2) -> Dictionary:  # O(1) lookup fro
 		var info: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve entry stats.
 		return {"type": "entry", "entry": info} if info != null else {}  # Return data for preview.
 	return {}  # Unknown owner cannot be inspected.
+
+
+# Lists completed residential buildings the player may choose as homes.
+func get_housing_options() -> Array[Dictionary]:  # Player-controlled housing choices only.
+	var options: Array[Dictionary] = []  # Ordered home options.
+	for item: Variant in placed.values():  # Inspect placed buildings.
+		var plot: PlacedBuilding = item as PlacedBuilding  # Placed record.
+		var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve residential category.
+		if definition != null and definition.category == "Residential" and plot.construction_progress >= 1.0:  # Only finished houses can be assigned.
+			options.append({"uid": plot.uid, "label": "%s • %s" % [definition.display_name, plot.uid]})  # Readable unique option.
+	return options  # Return completed homes.
+
+
+# Returns the displayed home label for one resident.
+func get_housing_label(housing_uid: String) -> String:  # Readable current assignment for UI.
+	if housing_uid.is_empty():  # No home selected.
+		return "Unassigned"  # Explicit player decision still pending.
+	for option: Dictionary in get_housing_options():  # Match completed residential uid.
+		if str(option["uid"]) == housing_uid:  # Exact home.
+			return str(option["label"])  # Display readable label.
+	return "Unassigned"  # Treat missing or unfinished homes safely.
+
+
+# Returns the count of residents assigned to a particular house.
+func get_household_size(housing_uid: String) -> int:  # Show household occupancy without auto-assignment.
+	if population == null or housing_uid.is_empty():  # No residents or home.
+		return 0  # Empty household.
+	var count: int = 0  # Occupant counter.
+	for item: Variant in population.people.values():  # Inspect every resident.
+		if (item as Person).housing_id == housing_uid:  # Resident assigned to this house.
+			count += 1  # Count occupant.
+	return count  # Return occupancy.
+
+
+# Lets the player choose or clear one person's job; people never choose automatically.
+func assign_person_job(uid: String, job_id: String) -> int:  # Player-driven job assignment.
+	if population == null or JobCatalog.is_valid_job(job_id) == 0:  # Reject missing resident or invalid job.
+		return 0  # Assignment failed.
+	var person: Person = population.get_person(uid)  # Locate chosen person.
+	if person == null:  # Unknown id.
+		return 0  # Assignment failed.
+	person.job = job_id  # Store player's explicit choice.
+	status_message = "%s now works as %s." % [person.person_name, JobCatalog.job_label(job_id)] if not job_id.is_empty() else "%s is now unassigned." % person.person_name  # Readable confirmation.
+	save_state()  # Persist assignment immediately.
+	_refresh_visuals()  # Update person cards and detail panel.
+	return 1  # Assignment succeeded.
+
+
+# Lets the player choose or clear housing for one person or their entire family.
+func assign_person_housing(uid: String, housing_uid: String, whole_family: int = 0) -> int:  # Player-driven housing assignment.
+	if population == null:  # Population not initialized.
+		return 0  # Assignment failed.
+	var person: Person = population.get_person(uid)  # Locate selected resident.
+	if person == null:  # Unknown id.
+		return 0  # Assignment failed.
+	if not housing_uid.is_empty():  # Non-empty homes must be completed player-owned residential buildings.
+		var valid: int = 0  # Integer one when home found.
+		for option: Dictionary in get_housing_options():  # Check available completed houses.
+			if str(option["uid"]) == housing_uid:  # Exact uid.
+				valid = 1  # Valid home.
+				break  # Stop search.
+		if valid == 0:  # Invalid, unfinished, or non-residential target.
+			return 0  # Reject assignment.
+	if whole_family == 1 and not person.family_id.is_empty():  # Entire family assignment is explicit player action.
+		var members: Array[Person] = population.get_family_members(person.family_id)  # Shared family group.
+		for member: Person in members:  # Apply same selected home to every relative.
+			member.housing_id = housing_uid  # Player-selected residence.
+		status_message = "Housed the %s family in %s." % [person.family_name, get_housing_label(housing_uid)] if not housing_uid.is_empty() else "Cleared housing for the %s family." % person.family_name  # Feedback.
+	else:  # Individual housing assignment.
+		person.housing_id = housing_uid  # Store explicit player choice only.
+		status_message = "Housed %s in %s." % [person.person_name, get_housing_label(housing_uid)] if not housing_uid.is_empty() else "Cleared housing for %s." % person.person_name  # Feedback.
+	save_state()  # Persist assignment immediately.
+	_refresh_visuals()  # Update cards and open detail panel.
+	return 1  # Assignment succeeded.
+
+
+# Reports a compact diagnostic roster for live verification.
+func get_population_snapshot() -> Dictionary:  # Live inspection helper; never used by gameplay rules.
+	if population == null:  # Guard detached state.
+		return {}  # Empty snapshot.
+	var rows: Array = []  # Serialized people.
+	for person: Person in population.get_people():  # Arrival order.
+		rows.append({"uid": person.uid, "name": person.person_name, "age": person.age, "family": person.get_family_status(), "job": person.job, "housing": person.housing_id, "talent": person.talent, "passion": person.passion, "energy": person.energy, "hunger": person.hunger})  # Plain values for HUD driving.
+	return {"count": population.people.size(), "next_arrival_in": population.time_until_next_arrival, "event_serial": population.event_serial, "last_event": population.last_event, "people": rows}  # Snapshot.

@@ -24,6 +24,9 @@ var _manager: ConstructionManager = null  # Owning construction state controller
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
 var _world_hover: Dictionary = {}  # Placed map card data currently under the real mouse cursor.
 var _world_hover_key: String = ""  # Stable type and id used to repaint only on hover change.
+var selected_person_id: String = ""  # Resident whose detailed information and assignment controls are open.
+var _person_detail_rect: Rect2 = Rect2()  # Last painted resident detail panel rectangle for hit testing.
+var _person_detail_buttons: Array[Dictionary] = []  # Clickable assignment controls inside resident detail panel.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
@@ -75,6 +78,8 @@ func toggle_menu(menu_id: String = "buildmenu", category_id: String = "") -> voi
 		if menu_id == "buildmenu" and not category_id.is_empty() and build_category != category_id:  # Switch Build Menu category without closing.
 			build_category = category_id  # Select requested category.
 			scroll_row = 0  # Start category at first row.
+			selected_person_id = ""  # Close resident detail from other category.
+			_person_detail_buttons.clear()  # Clear old assignment targets.
 			if _manager != null:  # Clear old feedback when switching.
 				_manager.status_message = ""  # Fresh category feedback.
 			queue_redraw()  # Repaint new cards.
@@ -87,6 +92,8 @@ func toggle_menu(menu_id: String = "buildmenu", category_id: String = "") -> voi
 		_manager.cancel_placement()  # Keep map placement inactive while browsing cards.
 	active_menu = menu_id  # Switch to the requested separate menu.
 	menu_open = 1  # Mark the navigation drawer visible.
+	selected_person_id = ""  # Entering a menu shows its cards rather than an old resident panel.
+	_person_detail_buttons.clear()  # Clear old resident controls.
 	if menu_id == "buildmenu":  # Build Menu has four internal categories.
 		build_category = category_id if not category_id.is_empty() else "buildings"  # B defaults to Buildings.
 	scroll_row = 0  # Start each opening at the first row.
@@ -97,6 +104,9 @@ func toggle_menu(menu_id: String = "buildmenu", category_id: String = "") -> voi
 # Closes the menu without changing an active map placement.
 func close_menu() -> void:  # Collapse the card browser.
 	menu_open = 0  # Mark the panel closed.
+	selected_person_id = ""  # Close resident detail with its menu.
+	_person_detail_buttons.clear()  # Clear old assignment hit targets.
+	_person_detail_rect = Rect2()  # Clear old detail panel bounds.
 	queue_redraw()  # Repaint HUD without panel.
 
 
@@ -165,6 +175,10 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	if button.button_index != MOUSE_BUTTON_LEFT:  # Other mouse buttons while menu open are ignored.
 		return  # Leave untouched.
 	get_viewport().set_input_as_handled()  # Menu owns all left clicks while visible.
+	if not selected_person_id.is_empty() and _person_detail_rect.has_point(button.position):  # Click inside resident detail panel.
+		_handle_person_detail_click(button.position)  # Route assignment buttons while keeping menu open.
+		queue_redraw()  # Repaint updated job, home and stat values.
+		return  # Detail click consumed.
 	if not (layout["panel"] as Rect2).has_point(button.position):  # Clicking outside the panel dismisses it.
 		close_menu()  # Close overlay.
 		return  # Done.
@@ -175,6 +189,8 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 			build_category = str(BUILD_CATEGORIES[tab_index]["id"])  # Switch Build Menu category.
 			scroll_row = 0  # Reset browsing scroll.
 			selected_entry_id = ""  # Clear previous category selection highlight.
+			selected_person_id = ""  # Close resident detail when leaving People.
+			_person_detail_buttons.clear()  # Clear old assignment hit rectangles.
 			_manager.status_message = ""  # Clear stale feedback.
 			queue_redraw()  # Repaint cards for selected category.
 			return  # Done.
@@ -183,13 +199,19 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		var card: Dictionary = entry as Dictionary  # Card layout dictionary.
 		if (card["rect"] as Rect2).has_point(button.position):  # Cursor inside this card.
 			if card.has("definition"):  # Individual building card.
+				selected_person_id = ""  # Close resident detail when selecting buildings.
 				var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Retrieve card building definition.
 				var chosen: int = _manager.select_building(definition.id)  # Attempt selection with unlock/afford checks.
 				if chosen == 1:  # Valid selection enters placement mode.
 					close_menu()  # Collapse menu to expose map for placement.
 				else:  # Unavailable click shows manager feedback.
 					queue_redraw()  # Refresh message.
-			else:  # Individual food, person or resource card.
+			elif card.has("person"):  # Real resident card opens detailed information and assignment panel.
+				selected_person_id = (card["person"] as Person).uid  # Clicking a person opens that person's details.
+				selected_entry_id = ""  # Clear static card selection.
+				queue_redraw()  # Paint detailed information panel.
+			else:  # Individual food, unit or resource card.
+				selected_person_id = ""  # Close resident detail for non-person cards.
 				var menu_entry: MenuEntry = card["entry"] as MenuEntry  # Retrieve card entry definition.
 				selected_entry_id = menu_entry.id  # Highlight inspected card.
 				if menu_entry.placeable == 1:  # People, food and units can be placed on the map.
@@ -237,11 +259,15 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 	var row_stride: float = card_height + gap  # Vertical row pitch.
 	var visible_rows: int = int(floor((content.size.y + gap) / row_stride))  # Complete rows that fit without overflow.
 	var definitions: Array[BuildingDefinition] = []  # Building card records when Buildings is active.
-	var entries: Array[MenuEntry] = []  # Food, people or resource records for other menus.
+	var entries: Array[MenuEntry] = []  # Food, units or resource records for other menus.
+	var people: Array[Person] = []  # Live generated residents when People category is active.
 	var item_count: int = 0  # Total records in active menu.
 	if active_menu == "buildmenu" and build_category == "buildings":  # All building definitions appear in Buildings category.
 		definitions = _manager.catalog.get_all()  # Ordered building catalog.
 		item_count = definitions.size()  # Count building cards.
+	elif active_menu == "buildmenu" and build_category == "people":  # Real kingdom residents replace static sample people.
+		people = _manager.population.get_people() if _manager.population != null else []  # Arrival-ordered residents.
+		item_count = people.size()  # Count individual people cards.
 	else:  # People, Food, Units and Resources come from their data catalog.
 		entries = _manager.menu_catalog.get_for_menu(build_category if active_menu == "buildmenu" else active_menu)  # Data-driven entries for selected category.
 		item_count = entries.size()  # Count informational cards.
@@ -259,6 +285,8 @@ func _layout() -> Dictionary:  # Shared layout calculation for drawing and hit t
 			var rect: Rect2 = Rect2(content.position.x + float(col) * (card_width + gap), content.position.y + float(row) * row_stride, card_width, card_height)  # Individual card rectangle.
 			if active_menu == "buildmenu" and build_category == "buildings":  # Building card record includes its reusable definition.
 				cards.append({"rect": rect, "definition": definitions[card_index]})  # Pair layout with building data.
+			elif active_menu == "buildmenu" and build_category == "people":  # Real resident card record.
+				cards.append({"rect": rect, "person": people[card_index]})  # Pair layout with unique person.
 			else:  # Entry card record includes its MenuEntry.
 				cards.append({"rect": rect, "entry": entries[card_index]})  # Pair layout with entry data.
 	return {"scale": s, "nav": top_bar["buttons"], "pills": top_bar["pills"], "panel": panel, "content": content, "tabs": tabs, "cards": cards, "columns": columns, "row_height": card_height}  # Complete responsive layout.
@@ -320,8 +348,11 @@ func _draw() -> void:  # Custom canvas paint callback.
 		_draw_placement_hint(layout, s)  # Controls and live validity.
 	elif not _manager.status_message.is_empty():  # Draw transient construction or lock message.
 		_draw_status_toast(layout, s)  # Bottom-left status message.
-	if menu_open == 1:  # Hover enlargement sits above menu but outside its panel.
-		_draw_menu_hover_preview(layout, s)  # Show the hovered menu card with its name and stats.
+	if menu_open == 1:  # One menu may be open over the independent map.
+		if not selected_person_id.is_empty():  # Clicked person shows persistent detail panel.
+			_draw_person_detail(layout, s)  # Required name, age, family, skills, talent, needs and controls.
+		else:  # Hover enlargement sits above menu but outside its panel.
+			_draw_menu_hover_preview(layout, s)  # Show the hovered menu card with its name and stats.
 	elif _manager.placement_active == 0 and not _world_hover.is_empty():  # Show map card details while hovering placed cards.
 		_draw_world_hover_preview(s)  # Enlarged card near cursor.
 
@@ -406,6 +437,8 @@ func _draw_preview_card(source: Dictionary, rect: Rect2, scale_value: float) -> 
 				_draw_construction_preview_badge(rect, plot, scale_value)  # Overlay percentage and stage on enlarged card.
 	elif source.has("entry"):  # Person, food, unit, or resource card data.
 		_draw_entry_card({"rect": rect, "entry": source["entry"] as MenuEntry}, scale_value)  # Enlarged entry card with details.
+	elif source.has("person"):  # Live resident card data.
+		_draw_person_card({"rect": rect, "person": source["person"] as Person}, scale_value)  # Enlarged resident card with name, family and talents.
 
 
 # Adds a live construction badge and tiny progress strip to a hovered map building card.
@@ -445,6 +478,8 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 	for entry: Dictionary in cards:  # Draw every visible card.
 		if entry.has("definition"):  # Building menu shows one card per building definition.
 			_draw_card(entry, s)  # One individual building card.
+		elif entry.has("person"):  # People menu shows one card per real generated resident.
+			_draw_person_card(entry, s)  # Individual person card with dynamic name, age and skills.
 		else:  # Other menus show individual food, people or resource cards.
 			_draw_entry_card(entry, s)  # One individual information card.
 	var footer_y: float = panel.end.y - 14.0 * s  # Status line inside panel bottom.
@@ -532,6 +567,216 @@ func _draw_entry_card(entry: Dictionary, s: float) -> void:  # Paint one non-bui
 	else:  # Resource cards show live stock and Inspect action.
 		_text(Vector2(text_x, rect.end.y - 15.0 * s), _fit(_entry_status(info), footer_fs, text_width * 0.67), footer_fs, value_color)  # Live stock or status.
 		_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 15.0 * s, info.action_label + "  >", footer_fs, MUTED)  # Inspection action caption.
+
+
+# Draws one live population resident card with unique portrait, name, age, family, talent and job.
+func _draw_person_card(entry: Dictionary, s: float) -> void:  # Individual real person card in People category.
+	var person: Person = entry["person"] as Person  # Live resident record.
+	var rect: Rect2 = entry["rect"] as Rect2  # Card rectangle.
+	var hover: int = int(rect.has_point(_mouse_pos))  # Pointer hover state.
+	var selected: int = int(selected_person_id == person.uid)  # Detail panel currently showing this person.
+	var border: Color = GOLD if hover == 1 or selected == 1 else Color("8a7660")  # Highlight hovered or opened resident.
+	var fill: Color = Color("3a2f25") if hover == 1 or selected == 1 else CARD_BG  # Warm raised card face.
+	_box(rect, fill, border, (2.2 if hover == 1 or selected == 1 else 1.4) * s, 9.0 * s)  # Rounded individual person card.
+	var pad: float = 10.0 * s  # Inner card spacing.
+	var icon_rect: Rect2 = Rect2(rect.position.x + pad, rect.position.y + pad, rect.size.x - pad * 2.0, 92.0 * s)  # Portrait area.
+	_box(icon_rect, Color("1b2521"), Color(1.0, 0.93, 0.78, 0.1), 1.0 * s, 6.0 * s)  # Portrait backdrop.
+	MenuArt.draw_icon(self, icon_rect.get_center(), minf(icon_rect.size.y * 0.82, icon_rect.size.x * 0.34), person.talent, JobCatalog.job_color(person.talent), 1.0)  # Procedural portrait keyed to natural talent.
+	var text_x: float = rect.position.x + pad + 2.0 * s  # Text left edge.
+	var text_width: float = rect.size.x - pad * 2.0 - 4.0 * s  # Text wrapping width.
+	var name_fs: int = maxi(10, int(round(23.0 * s)))  # Resident name size.
+	_text(Vector2(text_x, icon_rect.end.y + 24.0 * s), _fit(person.person_name, name_fs, text_width), name_fs, CREAM)  # Unique full name.
+	var body_fs: int = maxi(8, int(round(14.5 * s)))  # Body information size.
+	var identity_line: String = "Age %d  •  %s" % [person.age, person.get_family_status()]  # Age and alone/family arrival status.
+	_text(Vector2(text_x, icon_rect.end.y + 45.0 * s), _fit(identity_line, body_fs, text_width), body_fs, MUTED)  # First information line.
+	var affinity_line: String = "Talent: %s  •  Passion: %s" % [JobCatalog.job_label(person.talent), JobCatalog.job_label(person.passion)]  # Natural talent and passion.
+	_text(Vector2(text_x, icon_rect.end.y + 62.0 * s), _fit(affinity_line, body_fs, text_width), body_fs, Color("d6bd8f"))  # Second information line.
+	var divider_y: float = rect.end.y - 55.0 * s  # Divider above footer.
+	draw_line(Vector2(text_x, divider_y), Vector2(rect.end.x - pad - 2.0 * s, divider_y), Color(1.0, 0.9, 0.75, 0.12), maxf(1.0, s))  # Footer separator.
+	var footer_fs: int = maxi(8, int(round(15.0 * s)))  # Footer caption size.
+	_text(Vector2(text_x, rect.end.y - 15.0 * s), _fit("Job: " + JobCatalog.job_label(person.job), footer_fs, text_width * 0.66), footer_fs, GOLD if not person.job.is_empty() else MUTED)  # Player-assigned job.
+	_text_right(rect.end.x - pad - 2.0 * s, rect.end.y - 15.0 * s, "Details  >", footer_fs, GOLD)  # Action opens detailed information panel.
+
+
+# Draws the persistent detailed information and assignment panel for a clicked person.
+func _draw_person_detail(layout: Dictionary, s: float) -> void:  # Required name, age, family, skills, talents, energy and hunger plus player controls.
+	_person_detail_buttons.clear()  # Rebuild clickable controls every paint.
+	_person_detail_rect = Rect2()  # Reset rectangle before rebuilding.
+	if _manager.population == null:  # No population attached.
+		selected_person_id = ""  # Clear stale selection.
+		return  # Nothing to draw.
+	var person: Person = _manager.population.get_person(selected_person_id)  # Resolve selected live resident.
+	if person == null:  # Reload removed this person or selection invalid.
+		selected_person_id = ""  # Clear stale selection.
+		return  # Nothing to draw.
+	var menu_panel: Rect2 = layout["panel"] as Rect2  # Build Menu panel to the right.
+	var margin: float = 24.0 * s  # Outer screen spacing.
+	var width: float = minf(maxf(1.0, menu_panel.position.x - margin * 2.0), 600.0 * s)  # Normal information panel left of menu.
+	var height: float = minf(560.0 * s, size.y - margin * 2.0)  # Enough room for all required facts and controls.
+	if width < 270.0 * s or height < 500.0 * s:  # Tiny squish windows cannot fit full record.
+		return  # Skip detail panel rather than overflow screen.
+	var x: float = margin  # Left side of available map.
+	var y: float = clampf(menu_panel.position.y, margin, maxf(margin, size.y - margin - height))  # Align vertically with menu.
+	var rect: Rect2 = Rect2(x, y, width, height)  # Detail panel bounds.
+	_person_detail_rect = rect  # Store hit area.
+	_box(rect, Color(0.090, 0.072, 0.058, 0.985), Color("b29362"), 1.8 * s, 12.0 * s)  # Ordinary information panel, not a card container.
+	var pad: float = 18.0 * s  # Panel padding.
+	var tx: float = rect.position.x + pad  # Left content alignment.
+	var content_width: float = rect.size.x - pad * 2.0  # Available text width.
+	var portrait_size: float = 86.0 * s  # Portrait medallion bounds.
+	MenuArt.draw_icon(self, Vector2(tx + portrait_size * 0.5, y + pad + portrait_size * 0.5), portrait_size, person.job if not person.job.is_empty() else person.talent, JobCatalog.job_color(person.job if not person.job.is_empty() else person.talent), 1.0)  # Portrait reflects current role or natural talent.
+	var info_x: float = tx + portrait_size + 14.0 * s  # Right of portrait.
+	var info_width: float = rect.end.x - pad - info_x  # Header text width.
+	var name_fs: int = maxi(12, int(round(29.0 * s)))  # Resident name size.
+	var header_fs: int = maxi(9, int(round(18.0 * s)))  # Identity rows size.
+	_text(Vector2(info_x, y + pad + 25.0 * s), _fit(person.person_name, name_fs, info_width), name_fs, CREAM)  # Name.
+	_text(Vector2(info_x, y + pad + 51.0 * s), "Age: %d" % person.age, header_fs, Color("e0d2b8"))  # Age.
+	var family_line: String = ("Arrived alone" if person.arrived_with_family == 0 else "Arrived with family • %s family (%d members)" % [person.family_name, person.family_size])  # Required alone/family status.
+	_text(Vector2(info_x, y + pad + 75.0 * s), _fit(family_line, header_fs, info_width), header_fs, GOLD)  # Family status row.
+	var cursor: float = y + pad + 98.0 * s  # Top of skills section.
+	draw_line(Vector2(tx, cursor), Vector2(rect.end.x - pad, cursor), Color(1.0, 0.9, 0.75, 0.14), maxf(1.0, s))  # Separator.
+	var row_fs: int = maxi(9, int(round(17.0 * s)))  # Fact row font size.
+	var row_height: float = 25.0 * s  # Consistent vertical rhythm.
+	cursor += 24.0 * s  # First row baseline.
+	_text(Vector2(tx, cursor), "Natural talent: %s (%d)" % [JobCatalog.job_label(person.talent), int(person.skills.get(person.talent, 0))], row_fs, Color("f2d78e"))  # High natural skill/talent.
+	cursor += row_height  # Next baseline.
+	_text(Vector2(tx, cursor), "Passion: %s (%d)" % [JobCatalog.job_label(person.passion), int(person.skills.get(person.passion, 0))], row_fs, Color("f2d78e"))  # Personal passion.
+	cursor += row_height  # Next baseline.
+	var ranked: Array[String] = person.get_ranked_jobs()  # Skills strongest to weakest.
+	var best_text: String = _skill_summary(person, ranked.slice(0, 3))  # Three strongest skills.
+	var weakest_text: String = _skill_summary(person, ranked.slice(ranked.size() - 2, ranked.size()))  # Two weakest skills.
+	_text(Vector2(tx, cursor), "Best skills: " + _fit(best_text, row_fs, content_width - 120.0 * s), row_fs, GREEN)  # Best skills.
+	cursor += row_height  # Next baseline.
+	_text(Vector2(tx, cursor), "Weakest skills: " + _fit(weakest_text, row_fs, content_width - 142.0 * s), row_fs, Color("e79b89"))  # Weakest skills.
+	cursor += 27.0 * s  # Space above bars.
+	_draw_need_meter(tx, cursor, content_width, s, "Energy level", person.energy, GREEN)  # Energy level with bar and number.
+	cursor += 32.0 * s  # Next meter baseline.
+	_draw_need_meter(tx, cursor, content_width, s, "Hunger level", person.hunger, Color("e1a04e"))  # Hunger level with bar and number.
+	cursor += 21.0 * s  # Separator below needs.
+	draw_line(Vector2(tx, cursor), Vector2(rect.end.x - pad, cursor), Color(1.0, 0.9, 0.75, 0.14), maxf(1.0, s))  # Assignment separator.
+	cursor += 25.0 * s  # Job label baseline.
+	var job_text: String = "Job: %s" % JobCatalog.job_label(person.job)  # Current job.
+	if not person.job.is_empty():  # Assigned job shows suitability and any mismatch.
+		job_text += " • Skill %d • %s" % [int(person.skills.get(person.job, 0)), "Talent match" if person.job == person.talent else "Passion match" if person.job == person.passion else "Working outside talent"]  # Suitability context.
+	_text(Vector2(tx, cursor), _fit(job_text, row_fs, content_width), row_fs, GOLD if not person.job.is_empty() else MUTED)  # Player-chosen job.
+	var button_height: float = 34.0 * s  # Assignment button height.
+	var button_gap: float = 6.0 * s  # Gap between controls.
+	var half_button_width: float = (content_width - button_gap) * 0.5  # Two controls across panel.
+	cursor += 7.0 * s  # Button top.
+	_draw_detail_button("job_prev", Rect2(tx, cursor, half_button_width, button_height), "< Previous Job", s, 1)  # Player chooses job by cycling options.
+	_draw_detail_button("job_next", Rect2(tx + half_button_width + button_gap, cursor, half_button_width, button_height), "Next Job >", s, 1)  # Every available job reachable.
+	cursor += button_height + 19.0 * s  # Housing label baseline.
+	var home_label: String = _manager.get_housing_label(person.housing_id)  # Player-assigned residence or Unassigned.
+	if not person.housing_id.is_empty():  # Show household occupancy too.
+		home_label += " • %d residents" % _manager.get_household_size(person.housing_id)  # Count assigned people.
+	_text(Vector2(tx, cursor), _fit("Home: " + home_label, row_fs, content_width), row_fs, GREEN if not person.housing_id.is_empty() else MUTED)  # Housing.
+	cursor += 7.0 * s  # Housing buttons top.
+	_draw_detail_button("home_prev", Rect2(tx, cursor, half_button_width, button_height), "< Previous Home", s, 1)  # Player chooses residence.
+	_draw_detail_button("home_next", Rect2(tx + half_button_width + button_gap, cursor, half_button_width, button_height), "Next Home >", s, 1)  # Includes Unassigned and finished houses.
+	cursor += button_height + 19.0 * s  # Family assignment label baseline.
+	if not person.family_id.is_empty():  # Family arrivals can be housed together by the player.
+		var members: Array[Person] = _manager.population.get_family_members(person.family_id)  # Relatives.
+		var all_same: int = 1  # Track whether family shares a home.
+		for member: Person in members:  # Check each relative's assignment.
+			if member.housing_id != person.housing_id:  # Different home.
+				all_same = 0  # Mixed households.
+		var family_home: String = _manager.get_housing_label(person.housing_id) if all_same == 1 else "Split between homes"  # Human summary.
+		_text(Vector2(tx, cursor), _fit("Family housing: " + family_home, row_fs, content_width), row_fs, Color("d6bd8f"))  # Collective status.
+		cursor += 7.0 * s  # Family buttons top.
+		_draw_detail_button("family_prev", Rect2(tx, cursor, half_button_width, button_height), "< House Family", s, 1)  # Assign all relatives same previous home option.
+		_draw_detail_button("family_next", Rect2(tx + half_button_width + button_gap, cursor, half_button_width, button_height), "House Family >", s, 1)  # Assign all relatives same next home option.
+	else:  # Single arrival.
+		_text(Vector2(tx, cursor), "Family: arrived alone; housing applies to this person only.", row_fs, MUTED)  # Clarify no family assignment.
+	var footer: String = _fit("Assignments are saved immediately. Click another person card to switch.", maxi(8, int(round(14.0 * s))), content_width)  # Helpful footer.
+	_text(Vector2(tx, rect.end.y - 12.0 * s), footer, maxi(8, int(round(14.0 * s))), MUTED)  # Footer inside panel.
+
+
+# Formats several ranked skills as a readable comma-separated list.
+func _skill_summary(person: Person, jobs: Array[String]) -> String:  # Best or weakest skill text.
+	var parts: PackedStringArray = PackedStringArray()  # Collected skill fragments.
+	for job_id: String in jobs:  # Walk ranked ids.
+		parts.append("%s %d" % [JobCatalog.skill_label(job_id), int(person.skills.get(job_id, 0))])  # Label and proficiency value.
+	return ", ".join(parts)  # Readable list.
+
+
+# Draws one labeled need bar with a live numeric value.
+func _draw_need_meter(tx: float, baseline: float, width: float, s: float, label: String, value: float, color: Color) -> void:  # Energy or hunger indicator.
+	var row_fs: int = maxi(9, int(round(17.0 * s)))  # Label and numeric text size.
+	var bar_x: float = tx + 116.0 * s  # Align bars after label area.
+	var bar_width: float = maxf(20.0, width - 116.0 * s - 76.0 * s)  # Leave room for value at right.
+	var bar_rect: Rect2 = Rect2(bar_x, baseline - 13.0 * s, bar_width, 13.0 * s)  # Meter track rectangle.
+	_text(Vector2(tx, baseline), label, row_fs, Color("e0d2b8"))  # Meter name.
+	_box(bar_rect, Color("251f1a"), Color(0.52, 0.43, 0.32, 0.75), 1.0 * s, 4.0 * s)  # Dark rounded meter track.
+	var inset: float = 2.0 * s  # Inner bar padding.
+	var fill: Rect2 = Rect2(bar_rect.position + Vector2(inset, inset), Vector2(maxf(0.0, (bar_width - inset * 2.0) * clampf(value / 100.0, 0.0, 1.0)), 13.0 * s - inset * 2.0))  # Proportional fill.
+	if fill.size.x > 0.0:  # Avoid zero-size draw.
+		draw_rect(fill, color, 1)  # Live colored meter fill.
+	_text_right(tx + width, baseline, "%d / 100" % int(round(value)), maxi(8, int(round(15.0 * s))), color)  # Numeric value.
+
+
+# Draws and registers one clickable person assignment button.
+func _draw_detail_button(id: String, rect: Rect2, label: String, s: float, enabled: int) -> void:  # Shared button renderer.
+	_person_detail_buttons.append({"id": id, "rect": rect})  # Register for click routing.
+	var hover: int = int(rect.has_point(_mouse_pos))  # Feedback.
+	_box(rect, Color("4a3524") if hover == 1 and enabled == 1 else Color("30251e"), GOLD if hover == 1 and enabled == 1 else Color("8d7452"), 1.4 * s, 7.0 * s)  # Button frame.
+	var fs: int = maxi(8, int(round(15.5 * s)))  # Caption size.
+	_text_centered(rect, _fit(label, fs, rect.size.x - 8.0 * s), fs, CREAM if enabled == 1 else MUTED)  # Button caption.
+
+
+# Routes clicks on the open person detail panel to player-controlled job and housing actions.
+func _handle_person_detail_click(position: Vector2) -> void:  # Change assignments only from explicit player clicks.
+	if _manager.population == null:  # No population.
+		return  # Nothing to control.
+	var person: Person = _manager.population.get_person(selected_person_id)  # Detail owner.
+	if person == null:  # Unknown selection.
+		return  # Nothing to control.
+	for item: Variant in _person_detail_buttons:  # Find clicked control.
+		var button: Dictionary = item as Dictionary  # Button record.
+		if not (button["rect"] as Rect2).has_point(position):  # Not this control.
+			continue  # Try next.
+		var action: String = str(button["id"])  # Button identity.
+		if action == "job_prev" or action == "job_next":  # Job cycling.
+			var job_choices: Array[String] = [""] # Start with explicit unassigned option.
+			job_choices.append_array(JobCatalog.JOB_IDS)  # Append every valid job.
+			var next_job: String = _cycle_text(person.job, job_choices, -1 if action == "job_prev" else 1)  # Player clicks choose any job.
+			_manager.assign_person_job(person.uid, next_job)  # Apply and persist.
+		elif action == "home_prev" or action == "home_next":  # Individual housing cycling.
+			var homes: Array[Dictionary] = _housing_cycles()  # Unassigned plus completed houses.
+			var current_index: int = 0  # Find current assigned option.
+			for index: int in range(homes.size()):  # Locate matching uid.
+				if str(homes[index]["uid"]) == person.housing_id:  # Current home.
+					current_index = index  # Remember index.
+					break  # Found.
+			var next_index: int = posmod(current_index + (-1 if action == "home_prev" else 1), homes.size())  # Wrap through options.
+			_manager.assign_person_housing(person.uid, str(homes[next_index]["uid"]), 0)  # Assign only this person.
+		elif action == "family_prev" or action == "family_next":  # Whole-family housing cycling.
+			if person.family_id.is_empty():  # Solo arrival has no family to house together.
+				return  # Ignore.
+			var home_choices: Array[Dictionary] = _housing_cycles()  # Home options including unassign.
+			var family_index: int = 0  # Base on selected member's current home.
+			for index: int in range(home_choices.size()):  # Find current option.
+				if str(home_choices[index]["uid"]) == person.housing_id:  # Matching current assignment.
+					family_index = index  # Remember.
+					break  # Found.
+			var family_next: int = posmod(family_index + (-1 if action == "family_prev" else 1), home_choices.size())  # Cycle.
+			_manager.assign_person_housing(person.uid, str(home_choices[family_next]["uid"]), 1)  # Apply same home to every relative.
+		return  # One button action per click.
+
+
+# Cycles a string among explicit choices in a chosen direction.
+func _cycle_text(current: String, choices: Array[String], direction: int) -> String:  # Job and housing finite option wrapper.
+	var current_index: int = choices.find(current)  # Current selection or minus one.
+	if current_index < 0:  # Unknown current value.
+		current_index = 0  # Start at first option.
+	return choices[posmod(current_index + direction, choices.size())]  # Next or previous option.
+
+
+# Returns Unassigned plus every completed residential building option.
+func _housing_cycles() -> Array[Dictionary]:  # Player-only home option list.
+	var choices: Array[Dictionary] = [{"uid": "", "label": "Unassigned"}]  # Explicit unassign option.
+	for option: Dictionary in _manager.get_housing_options():  # Finished houses from construction system.
+		choices.append(option)  # Append home.
+	return choices  # Return complete cycle.
 
 
 # Draws live placement controls, rotation, snapped footprint and validity feedback.
@@ -657,6 +902,8 @@ func _menu_hint() -> String:  # Helpful navigation instruction without affecting
 		return "Inspect each stored resource and treasury balance."  # Explain resource cards.
 	if build_category == "buildings":  # Building placement guidance.
 		return "Select an available building card to place it on the map."  # Explain building placement.
+	if build_category == "people":  # Population roster guidance.
+		return "New people arrive over time. Click a person card to inspect and assign work or housing."  # Explain person cards.
 	return "Select an available %s card to place it on the map as a map card." % build_category  # Explain people, food, or unit placement.
 
 

@@ -142,22 +142,23 @@ func _run_all() -> void:  # Full regression using real generated map.
 	var hover_preview_size: Vector2 = Vector2(330.0 * base_scale * 1.18, BuildingHud.CARD_HEIGHT * base_scale * 1.18)  # Enlarged card dimensions.
 	var hover_x: float = panel.position.x - 24.0 * base_scale - hover_preview_size.x  # Predicted preview left edge.
 	_check(int(hover_x >= 24.0 * base_scale and hover_preview_size.x > ((buildings[0] as Dictionary)["rect"] as Rect2).size.x and hover_preview_size.x <= _hud.size.x), "hover preview enlarges the card and sits fully on screen beside the menu")  # Preview size/bounds.
+	_manager.population.advance(40.0)  # Let one solo arrival and one family arrive for the live roster.
+	_hud.queue_redraw()  # Refresh menu cards.
 	_click((tabs[1] as Rect2).get_center())  # Click People category.
-	_check(int(_hud.build_category == "people" and _entry_ids() == ["aldric", "mira", "tomas", "bryn"]), "People category displays individual person cards")  # People cards.
+	var people_layout: Dictionary = _hud._layout()  # People category layout.
+	var people_cards: Array = people_layout["cards"] as Array  # Visible dynamic resident cards.
+	_check(int(_hud.build_category == "people" and people_cards.size() > 0 and people_cards[0].has("person")), "People category displays individual cards for real generated residents")  # People cards.
 	for card: Variant in _hud._layout()["cards"] as Array:  # Person card contract.
-		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Person data.
-		_check(int(info.menu_id == "people" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "person card has its own icon, name, details, cost and Place action: " + info.id)  # Person card.
-	var person_motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Hover pointer on Mira.
-	person_motion.position = ((_hud._layout()["cards"] as Array)[1] as Dictionary)["rect"].get_center()  # Second person card center.
+		var person: Person = (card as Dictionary)["person"] as Person  # Real resident data.
+		_check(int(not person.uid.is_empty() and not person.person_name.is_empty() and person.age > 0 and not person.talent.is_empty() and not person.skills.is_empty() and _inside((card as Dictionary)["rect"] as Rect2, panel) == 1), "person card shows a generated unique resident with name, age, talent and skills inside the panel: " + person.person_name)  # Resident card.
+	var first_hud_person: Person = (people_cards[0] as Dictionary)["person"] as Person  # First visible resident.
+	var person_motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Hover pointer on first resident.
+	person_motion.position = (people_cards[0] as Dictionary)["rect"].get_center()  # First person card center.
 	_hud._input(person_motion)  # Update hover.
-	var hovered_person: Dictionary = _hud._hovered_menu_card(_hud._layout())  # Resolve hovered entry.
-	_check(int(hovered_person.has("entry") and (hovered_person["entry"] as MenuEntry).id == "mira"), "hovering a person card identifies its portrait, name, role and cost for preview")  # Entry hover.
-	_check(int(_select_and_place_first_card() == 1), "selecting a person card enters placement and confirms as an individual map card")  # Place Aldric.
-	_check(int(_manager.deployed.size() == 1 and _manager.placement_active == 0 and _manager.selected_entry == null), "person card placement is registered and closes placement mode")  # Placement state.
-	var placed_person: PlacedEntity = _manager.deployed.values()[0] as PlacedEntity  # Newly placed person card.
-	var placed_person_center: Vector2 = TerrainProfile.ISLAND_ORIGIN + (Vector2(placed_person.grid_x, placed_person.grid_y) + Vector2(1.0, 1.0)) * BuildingCatalog.GRID_SIZE  # Center of its 2x2 footprint.
-	var hovered_map_person: Dictionary = _manager.get_hovered_card(placed_person_center)  # World hover lookup.
-	_check(int(hovered_map_person.has("entry") and (hovered_map_person["entry"] as MenuEntry).id == "aldric"), "hovering a placed person map card resolves its name, icon and stats")  # Map hover person.
+	var hovered_person: Dictionary = _hud._hovered_menu_card(_hud._layout())  # Resolve hovered resident card.
+	_check(int(hovered_person.has("person") and (hovered_person["person"] as Person).uid == first_hud_person.uid), "hovering a person card identifies its generated name, family, talent and job for preview")  # Resident hover.
+	_click((people_cards[0] as Dictionary)["rect"].get_center())  # Click real person card.
+	_check(int(_hud.selected_person_id == first_hud_person.uid and _hud.menu_open == 1), "clicking a person opens their detailed information panel while keeping the roster visible")  # Person click.
 	_check(int(_manager.get_hovered_card(TerrainProfile.ISLAND_ORIGIN + Vector2(-100.0, -100.0)).is_empty()), "hover lookup outside placed map cards returns no preview")  # No spurious tooltip on empty map space.
 	_hud._input(_key(KEY_F))  # Open Food category directly.
 	_check(int(_hud.menu_open == 1 and _hud.build_category == "food" and _entry_ids() == ["grain", "bread", "cheese"]), "Food category displays individual food cards")  # Food cards.
@@ -171,17 +172,17 @@ func _run_all() -> void:  # Full regression using real generated map.
 		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Unit data.
 		_check(int(info.menu_id == "units" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "unit card has its own icon, name, details, cost and Place action: " + info.id)  # Unit card.
 	_check(int(_select_and_place_first_card() == 1), "selecting a unit card enters placement and confirms as an individual map card")  # Place Spearman.
-	_check(int(_manager.deployed.size() == 3 and _manager.occupancy.size() == 12 and _manager.placed.size() == 0), "people, food and unit cards persist on the independent map without affecting buildings count")  # Deployed cards.
+	_check(int(_manager.deployed.size() == 2 and _manager.occupancy.size() == 8 and _manager.placed.size() == 0), "food and unit cards persist on the independent map while real people remain roster residents")  # Deployed cards.
 	var categories_present: Dictionary = {}  # Check each placed category.
 	for item: Variant in _manager.deployed.values():  # Inspect placed entity records.
 		categories_present[(item as PlacedEntity).category] = 1  # Mark category.
-	_check(int(categories_present.has("people") and categories_present.has("food") and categories_present.has("units")), "placed map cards preserve their distinct people, food and unit kinds")  # Types.
+	_check(int(categories_present.has("food") and categories_present.has("units")), "placed map cards preserve their distinct food and unit kinds")  # Types.
 	var saved_resources: Dictionary = _manager.bank.resources.duplicate()  # Snapshot bank.
 	_manager.reload_from_disk()  # Reload from saved JSON.
-	_check(int(_manager.deployed.size() == 3 and _manager.occupancy.size() == 12), "saved people, food and unit cards reload onto the map")  # Persistence.
+	_check(int(_manager.deployed.size() == 2 and _manager.occupancy.size() == 8 and _manager.population.people.size() == _manager.population.order.size() and _manager.population.people.size() > 0), "saved food and unit cards reload alongside persistent residents")  # Persistence.
 	_check(int(int(_manager.bank.resources["gold"]) == int(saved_resources["gold"]) and int(_manager.bank.resources["food"]) == int(saved_resources["food"]) and int(_manager.bank.resources["wood"]) == int(saved_resources["wood"])), "deployment costs persist accurately across reload")  # Economy.
 	var saved_json: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(save_path)) as Dictionary  # Inspect saved document.
-	_check(int((saved_json.get("placed_entries", []) as Array).size() == 3), "save file stores placed non-building cards separately from buildings")  # Save format.
+	_check(int((saved_json.get("placed_entries", []) as Array).size() == 2 and not (saved_json.get("population", {}) as Dictionary).is_empty()), "save file stores placed non-building cards and population separately")  # Save format.
 	_hud._input(_key(KEY_E))  # Open separate Resources menu.
 	_check(int(_hud.menu_open == 1 and _hud.active_menu == "resources" and _entry_ids() == ["gold", "wood", "stone", "food_stock"]), "Resources remains a separate menu with individual resource cards")  # Resources menu.
 	_hud._input(_key(KEY_ESCAPE))  # Close.

@@ -109,6 +109,39 @@ static func draw_icon(canvas: CanvasItem, center: Vector2, box: float, icon: Str
 				_line(canvas, center, Vector2(0, -r * 0.35), Vector2(0, r * 0.04), Color("5e7180"), r * 0.075, opacity)  # Helmet centre ridge.
 				_poly(canvas, center, [Vector2(-r * 0.12, r * 0.14), Vector2(r * 0.12, r * 0.14), Vector2(r * 0.18, r * 0.6), Vector2(-r * 0.18, r * 0.6)], Color("8e3c39"), opacity)  # Red guard tabard.
 				_circle(canvas, center, Vector2(0, r * 0.38), r * 0.055, Color("d9ad56"), opacity)  # Gold tabard emblem.
+			elif icon == "cook":  # Cook with tall white cap and pale apron.
+				_circle(canvas, center, Vector2(-r * 0.16, -r * 0.48), r * 0.19, Color("f1e7d1"), opacity)  # Left puff of chef hat.
+				_circle(canvas, center, Vector2(r * 0.16, -r * 0.48), r * 0.19, Color("f4ecd9"), opacity)  # Right puff of chef hat.
+				_circle(canvas, center, Vector2(0, -r * 0.57), r * 0.22, Color("fbf4e3"), opacity)  # Top puff of chef hat.
+				_poly(canvas, center, [Vector2(-r * 0.22, -r * 0.36), Vector2(r * 0.22, -r * 0.36), Vector2(r * 0.26, -r * 0.16), Vector2(-r * 0.26, -r * 0.16)], Color("f0e5cc"), opacity)  # White hat band.
+				_line(canvas, center, Vector2(-r * 0.25, -r * 0.17), Vector2(r * 0.25, -r * 0.17), Color("c7b89d"), r * 0.045, opacity)  # Hat band seam.
+				_poly(canvas, center, [Vector2(-r * 0.23, r * 0.17), Vector2(r * 0.23, r * 0.17), Vector2(r * 0.3, r * 0.61), Vector2(-r * 0.3, r * 0.61)], Color("eadfc5"), opacity)  # Cook apron.
+				_line(canvas, center, Vector2(-r * 0.16, r * 0.25), Vector2(-r * 0.21, r * 0.59), Color("c7b28c"), r * 0.06, opacity)  # Apron left tie.
+				_line(canvas, center, Vector2(r * 0.16, r * 0.25), Vector2(r * 0.21, r * 0.59), Color("c7b28c"), r * 0.06, opacity)  # Apron right tie.
+				_line(canvas, center, Vector2(-r * 0.19, r * 0.45), Vector2(r * 0.19, r * 0.45), Color("9b6f4b"), r * 0.1, opacity)  # Apron pocket band.
+			elif icon == "carpenter":  # Carpenter with leather cap and tool belt.
+				_circle(canvas, center, Vector2(0, -r * 0.34), r * 0.34, Color("8b6039"), opacity)  # Round leather work cap.
+				_poly(canvas, center, [Vector2(-r * 0.22, -r * 0.38), Vector2(-r * 0.06, -r * 0.65), Vector2(r * 0.16, -r * 0.54), Vector2(r * 0.24, -r * 0.36)], Color("a67648"), opacity)  # Folded cap crown.
+				_line(canvas, center, Vector2(-r * 0.33, -r * 0.32), Vector2(r * 0.33, -r * 0.32), Color("4e3522"), r * 0.07, opacity)  # Cap visor line.
+				_line(canvas, center, Vector2(-r * 0.19, r * 0.21), Vector2(-r * 0.24, r * 0.58), Color("6f4a2f"), r * 0.085, opacity)  # Leather apron strap.
+				_line(canvas, center, Vector2(r * 0.19, r * 0.21), Vector2(r * 0.24, r * 0.58), Color("6f4a2f"), r * 0.085, opacity)  # Leather apron strap.
+				_line(canvas, center, Vector2(-r * 0.27, r * 0.46), Vector2(r * 0.27, r * 0.46), Color("c29a62"), r * 0.08, opacity)  # Tool belt.
+				_line(canvas, center, Vector2(r * 0.17, r * 0.35), Vector2(r * 0.34, r * 0.59), Color("cfd3d1"), r * 0.075, opacity)  # Small saw blade.
+			elif icon == "merchant":  # Prosperous merchant with plum cap, feather and gold collar.
+				_circle(canvas, center, Vector2(0, -r * 0.4), r * 0.34, tint.darkened(0.2), opacity)  # Wide beret brim.
+				_poly(canvas, center, [Vector2(-r * 0.22, -r * 0.43), Vector2(-r * 0.1, -r * 0.69), Vector2(r * 0.2, -r * 0.62), Vector2(r * 0.27, -r * 0.4)], tint, opacity)  # Soft merchant cap.
+				_line(canvas, center, Vector2(-r * 0.35, -r * 0.4), Vector2(r * 0.35, -r * 0.4), Color("5e3e6a"), r * 0.065, opacity)  # Hat brim.
+				_poly(canvas, center, [Vector2(r * 0.1, -r * 0.50), Vector2(r * 0.43, -r * 0.75), Vector2(r * 0.3, -r * 0.47), Vector2(r * 0.16, -r * 0.38)], light, opacity)  # Tall creamy feather.
+				_circle(canvas, center, Vector2(0, r * 0.38), r * 0.115, Color("d9ad56"), opacity)  # Gold medallion.
+				_line(canvas, center, Vector2(-r * 0.24, r * 0.21), Vector2(r * 0.24, r * 0.21), Color("d9ad56"), r * 0.07, opacity)  # Gold collar trim.
+			elif icon == "brewer":  # Brewer with warm scarf and a foaming tankard.
+				_circle(canvas, center, Vector2(0, -r * 0.35), r * 0.31, Color("8d613d"), opacity)  # Warm brown brewer's cap.
+				_line(canvas, center, Vector2(-r * 0.29, -r * 0.33), Vector2(r * 0.29, -r * 0.33), Color("5d3e27"), r * 0.065, opacity)  # Cap headband.
+				_poly(canvas, center, [Vector2(-r * 0.26, -r * 0.12), Vector2(r * 0.26, -r * 0.12), Vector2(r * 0.2, r * 0.25), Vector2(-r * 0.2, r * 0.25)], Color("a87946"), opacity)  # Full brewer's beard.
+				_poly(canvas, center, [Vector2(-r * 0.15, r * 0.27), Vector2(r * 0.15, r * 0.27), Vector2(r * 0.18, r * 0.59), Vector2(-r * 0.18, r * 0.59)], Color("d5b786"), opacity)  # Apron front.
+				_poly(canvas, center, [Vector2(-r * 0.46, r * 0.25), Vector2(-r * 0.22, r * 0.25), Vector2(-r * 0.25, r * 0.61), Vector2(-r * 0.43, r * 0.61)], Color("b38a55"), opacity)  # Wooden tankard body.
+				_circle(canvas, center, Vector2(-r * 0.34, r * 0.21), r * 0.17, Color("f2e2b6"), opacity)  # Frothy tankard head.
+				_line(canvas, center, Vector2(-r * 0.21, r * 0.38), Vector2(-r * 0.43, r * 0.38), Color("6e4b2c"), r * 0.065, opacity)  # Tankard hoop.
 			elif icon == "spearman":  # Foot soldier with kettle helm and upright spear.
 				_circle(canvas, center, Vector2(0, -r * 0.38), r * 0.37, Color("8c9aa4"), opacity)  # Wide kettle helmet brim.
 				_poly(canvas, center, [Vector2(-r * 0.24, -r * 0.4), Vector2(-r * 0.14, -r * 0.63), Vector2(r * 0.14, -r * 0.63), Vector2(r * 0.24, -r * 0.4)], Color("a8b6c0"), opacity)  # Raised helmet crown.
