@@ -70,11 +70,12 @@ func _run_all() -> void:  # Verify random timing, type, position, free map spawn
 	_hud = _manager._hud  # Inspect menu category data.
 	await process_frame  # Let HUD settle.
 	_hud.size = Vector2(3840.0, 2160.0)  # Explicit screen size.
-	_check(int(BuildingHud.BUILD_CATEGORIES.size() == 2 and not BuildingHud.BUILD_CATEGORIES.any(func(item): return str(item["id"]) == "units" or str(item["id"]) == "food")), "Build Menu defines Buildings and People only, with no Food or Units category")  # Category removal.
+	_check(int(BuildingHud.MENUS.size() == 3 and str(BuildingHud.MENUS[0]["id"]) == "buildings" and str(BuildingHud.MENUS[1]["id"]) == "people" and str(BuildingHud.MENUS[2]["id"]) == "resources"), "top navigation separates Buildings, People, and Resources menus")  # Separate menus.
 	_hud._input(_key(KEY_U))  # Removed Units shortcut must do nothing.
 	_check(int(_hud.menu_open == 0), "pressing U no longer opens a Units menu")  # Shortcut removal.
-	_hud.toggle_menu("buildmenu", "buildings")  # Open ordinary Build Menu.
-	_check(int(_hud._layout()["tabs"].size() == 2 and _hud._layout()["cards"].all(func(card): return not card.has("unit"))), "Build Menu renders only Buildings and People tabs and no unit shop cards")  # Menu rendering data.
+	_hud.toggle_menu("buildings")  # Open Buildings-only menu.
+	var buildings_only: Dictionary = _hud._layout()  # Layout from Buildings menu.
+	_check(int(buildings_only["tabs"].is_empty() and buildings_only["cards"].size() > 0 and buildings_only["cards"].all(func(card): return card.has("definition"))), "Buildings menu has no category tabs and renders only building cards with no food, people, or unit cards")  # Buildings-only UI.
 	_hud.close_menu()  # Close before map validation.
 	for template_id: String in UnitArrivalState.UNIT_TYPE_IDS:  # Unit templates remain internal for world rendering only.
 		var template: MenuEntry = _manager.menu_catalog.get_by_id(template_id)  # Internal unit template.

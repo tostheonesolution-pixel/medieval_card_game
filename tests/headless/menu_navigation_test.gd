@@ -115,20 +115,15 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for item: Variant in nav:  # Inspect top navigation.
 		nav_labels.append(str((item as Dictionary)["label"]))  # Collect label.
 		_check(_inside((item as Dictionary)["rect"] as Rect2, Rect2(Vector2.ZERO, _hud.size)) == 1, "navigation control stays in screen")  # Geometry.
-	_check(int(nav_labels == ["Build Menu", "Resources"]), "top navigation exposes the Build Menu and independent Resources menu")  # Top destinations.
+	_check(int(nav_labels == ["Buildings", "People", "Resources"]), "top navigation separates Buildings, People, and Resources menus")  # Top destinations.
 	_hud._input(_key(KEY_B))  # Press B.
-	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildmenu" and _hud.build_category == "buildings"), "pressing B opens the Build Menu directly on Buildings")  # B behavior.
-	var build_layout: Dictionary = _hud._layout()  # Build Menu layout.
+	_check(int(_hud.menu_open == 1 and _hud.active_menu == "buildings"), "pressing B opens the Buildings-only menu")  # B behavior.
+	var build_layout: Dictionary = _hud._layout()  # Buildings menu layout.
 	var panel: Rect2 = build_layout["panel"] as Rect2  # Ordinary panel rectangle.
-	_check(_inside(panel, Rect2(Vector2.ZERO, _hud.size)) == 1, "Build Menu is an ordinary panel contained on screen")  # Normal panel.
-	var tabs: Array = build_layout["tabs"] as Array  # Category tabs.
-	var tab_labels: Array[String] = []  # Readable tabs.
-	for tab: Variant in tabs:  # Validate four categories.
-		tab_labels.append(str(BuildingHud.BUILD_CATEGORIES[tab_labels.size()]["label"]))  # Expected authored labels in order.
-		_check(_inside(tab as Rect2, panel) == 1, "category tab remains inside normal Build Menu panel")  # Layout.
-	_check(int(tabs.size() == 2 and tab_labels == ["Buildings", "People"]), "Build Menu contains only Buildings and People categories with no Food or Units tabs")  # Exact categories.
+	_check(_inside(panel, Rect2(Vector2.ZERO, _hud.size)) == 1, "Buildings menu is an ordinary panel contained on screen")  # Normal panel.
+	_check(int((build_layout["tabs"] as Array).is_empty()), "Buildings menu has no category tabs for People, Food, or any other type")  # No other category controls.
 	var buildings: Array = build_layout["cards"] as Array  # Visible building cards.
-	_check(int(buildings.size() > 0 and buildings[0].has("definition")), "Buildings category contains individual building cards")  # Building card type.
+	_check(int(buildings.size() > 0 and buildings.all(func(card): return card.has("definition") and not card.has("person") and not card.has("entry") and not card.has("unit"))), "Buildings menu contains only individual building cards and nothing else")  # Building card type.
 	for card: Variant in buildings:  # Validate building card fields and bounds.
 		var record: Dictionary = card as Dictionary  # Card record.
 		var def: BuildingDefinition = record["definition"] as BuildingDefinition  # Building data.
@@ -144,10 +139,10 @@ func _run_all() -> void:  # Full regression using real generated map.
 	_check(int(hover_x >= 24.0 * base_scale and hover_preview_size.x > ((buildings[0] as Dictionary)["rect"] as Rect2).size.x and hover_preview_size.x <= _hud.size.x), "hover preview enlarges the card and sits fully on screen beside the menu")  # Preview size/bounds.
 	_manager.population.advance(40.0)  # Let one solo arrival and one family arrive for the live roster.
 	_hud.queue_redraw()  # Refresh menu cards.
-	_click((tabs[1] as Rect2).get_center())  # Click People category.
+	_hud._input(_key(KEY_P))  # Switch to the separate People menu.
 	var people_layout: Dictionary = _hud._layout()  # People category layout.
 	var people_cards: Array = people_layout["cards"] as Array  # Visible dynamic resident cards.
-	_check(int(_hud.build_category == "people" and people_cards.size() > 0 and people_cards[0].has("person")), "People category displays individual cards for real generated residents")  # People cards.
+	_check(int(_hud.active_menu == "people" and _hud.menu_open == 1 and (people_layout["tabs"] as Array).is_empty() and people_cards.size() > 0 and people_cards.all(func(card): return card.has("person") and not card.has("definition"))), "separate People menu displays only individual cards for real generated residents")  # People cards.
 	for card: Variant in _hud._layout()["cards"] as Array:  # Person card contract.
 		var person: Person = (card as Dictionary)["person"] as Person  # Real resident data.
 		_check(int(not person.uid.is_empty() and not person.person_name.is_empty() and person.age > 0 and not person.talent.is_empty() and not person.skills.is_empty() and _inside((card as Dictionary)["rect"] as Rect2, panel) == 1), "person card shows a generated unique resident with name, age, talent and skills inside the panel: " + person.person_name)  # Resident card.
@@ -161,7 +156,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 	_check(int(_hud.selected_person_id == first_hud_person.uid and _hud.menu_open == 1), "clicking a person opens their detailed information panel while keeping the roster visible")  # Person click.
 	_check(int(_manager.get_hovered_card(TerrainProfile.ISLAND_ORIGIN + Vector2(-100.0, -100.0)).is_empty()), "hover lookup outside placed map cards returns no preview")  # No spurious tooltip on empty map space.
 	_hud._input(_key(KEY_F))  # Removed Food shortcut must do nothing.
-	_check(int(_hud.menu_open == 1 and _hud.build_category == "people" and _entry_ids().is_empty()), "Food is absent from the Build Menu and F no longer opens or switches to a Food category")  # Food removed.
+	_check(int(_hud.menu_open == 1 and _hud.active_menu == "people" and _entry_ids().is_empty()), "Food has no menu and F does not open or switch to a Food category")  # Food removed.
 	_check(int(_manager.menu_catalog.get_by_id("grain").placeable == 0 and _manager.menu_catalog.get_by_id("grain").cost.is_empty() and _manager.select_entry("grain") == 0 and _manager.placement_active == 0), "food templates cannot be selected or bought through a hidden catalog path")  # No hidden food purchase.
 	_check(int(_manager.deployed.size() == 0 and _manager.occupancy.size() == 0 and _manager.placed.size() == 0), "no food card can be placed from the menu onto the map")  # No food deployment.
 	_manager.save_state()  # Persist residents and schedule even though no menu card was deployed.
@@ -181,10 +176,9 @@ func _run_all() -> void:  # Full regression using real generated map.
 	for target_size: Vector2 in [Vector2(3840.0, 2160.0), Vector2(2560.0, 1440.0), Vector2(1920.0, 1080.0), Vector2(1152.0, 648.0), Vector2(2560.0, 1080.0), Vector2(800.0, 800.0), Vector2(100.0, 100.0)]:  # Responsive checks.
 		_hud.size = target_size  # Simulate screen size.
 		var screen_space: Rect2 = Rect2(Vector2.ZERO, target_size)  # Available screen.
-		for category_item: Dictionary in BuildingHud.BUILD_CATEGORIES:  # Check remaining categories.
-			_hud.active_menu = "buildmenu"  # Build Menu open.
+		for menu_id: String in ["buildings", "people", "resources"]:  # Check every separate menu stays contained.
+			_hud.active_menu = menu_id  # Selected menu open.
 			_hud.menu_open = 1  # Visible.
-			_hud.build_category = str(category_item["id"])  # Selected category.
 			var response_layout: Dictionary = _hud._layout()  # Responsive layout.
 			var response_panel: Rect2 = response_layout["panel"] as Rect2  # Drawer rect.
 			var fit: int = _inside(response_panel, screen_space)  # Panel contained.
@@ -194,7 +188,7 @@ func _run_all() -> void:  # Full regression using real generated map.
 				fit = mini(fit, _inside((item as Dictionary)["rect"] as Rect2, screen_space))  # Check pill.
 			for item: Variant in response_layout["cards"] as Array:  # Individual cards stay within panel.
 				fit = mini(fit, _inside((item as Dictionary)["rect"] as Rect2, response_panel))  # Check card.
-			_check(int(fit == 1), "Build Menu category %s remains contained at %s" % [str(category_item["id"]), str(target_size)])  # Responsive.
+			_check(int(fit == 1), "Separate menu %s remains contained at %s" % [menu_id, str(target_size)])  # Responsive.
 	_hud.menu_open = 0  # Cleanup UI.
 	_manager._clear_runtime_nodes()  # Remove layer/HUD.
 	_manager.queue_free()  # Release manager.

@@ -156,7 +156,7 @@ func _run_all() -> void:  # Complete people and population regression.
 		if restored_relative == null or restored_relative.housing_id != house.uid:  # Missing or wrong home.
 			reloaded_family_same = 0  # Failure.
 	_check(int(_manager.population.people.size() == people_before_reload and reloaded_family_same == 1), "family members, skills and assignments survive save and load")  # Population persistence.
-	_hud.toggle_menu("buildmenu", "people")  # Open real population roster.
+	_hud.toggle_menu("people")  # Open separate real population roster.
 	await process_frame  # Allow cards to be drawn.
 	var cards: Array = _hud._layout()["cards"] as Array  # Visible resident cards.
 	_check(int(cards.size() > 0 and cards[0].has("person")), "People category renders real persistent residents as individual cards")  # Roster cards.

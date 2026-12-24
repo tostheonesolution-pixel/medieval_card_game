@@ -153,8 +153,8 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 	_check(int(completed_saved == 1 and _manager.get_under_construction_count() == 0), "completed construction state persists across reload")  # Completed persistence.
 	_check(int(PlacedBuilding.new({"definition_id": "cottage"}).construction_progress == 1.0), "legacy saved buildings without progress load as already completed")  # Existing save compatibility.
 	var hud: BuildingHud = _manager._hud  # Inspect responsive custom-drawn interface.
-	hud.toggle_menu()  # B-style open of the normal Build Menu.
-	_check(int(hud.menu_open == 1 and hud.active_menu == "buildmenu" and hud.build_category == "buildings"), "Build Menu opens on its Buildings category")  # Menu open.
+	hud.toggle_menu()  # B-style open of the Buildings-only menu.
+	_check(int(hud.menu_open == 1 and hud.active_menu == "buildings"), "B opens a Buildings-only menu with no category tabs")  # Menu open.
 	var layout: Dictionary = hud._layout()  # Compute responsive layout at current viewport.
 	var panel: Rect2 = layout["panel"] as Rect2  # Menu panel rectangle.
 	_check(int(panel.position.x >= 0.0 and panel.end.x <= hud.size.x + 0.1 and panel.position.y >= 0.0 and panel.end.y <= hud.size.y + 0.1), "building menu panel stays inside viewport")  # Responsive bounds.
