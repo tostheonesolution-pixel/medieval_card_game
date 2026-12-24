@@ -80,6 +80,9 @@ func _run_all() -> void:  # Execute catalog, placement, economy, save/load and r
 	_check(int(_manager.confirm_placement() == 1), "valid placement confirms successfully")  # Build confirmation.
 	_check(int(_manager.placed.size() == 1 and _manager.occupancy.size() == 4 and _manager.placement_active == 0), "placed building persists and reserves its footprint")  # Build state.
 	_check(int(int(_manager.bank.resources["gold"]) == before_gold - int(cottage.cost["gold"]) and int(_manager.bank.resources["wood"]) == before_wood - int(cottage.cost["wood"]) and int(_manager.bank.resources["stone"]) == before_stone - int(cottage.cost["stone"])), "resources are deducted exactly once after success")  # Economy deduction.
+	var cottage_center: Vector2 = TerrainProfile.ISLAND_ORIGIN + (Vector2(cottage_site) + Vector2(1.0, 1.0)) * BuildingCatalog.GRID_SIZE  # Center of placed cottage footprint.
+	var cottage_hover: Dictionary = _manager.get_hovered_card(cottage_center)  # World hover lookup for placed building card.
+	_check(int(cottage_hover.has("definition") and (cottage_hover["definition"] as BuildingDefinition).id == "cottage"), "hovering a placed building map card resolves its name, image and stats")  # Building map hover lookup.
 	_check(int(_manager.evaluate_placement(cottage, cottage_site.x, cottage_site.y, 0)["reason"] == "Blocked by another building"), "overlapping placement is prevented")  # Overlap prevention.
 	_check(int(_manager.select_building("farm") == 1), "second building card can be selected")  # Multi-building selection.
 	_check(int(_manager.rotation == 0 and _manager.get_rotated_cells(farm, 0) == Vector2i(3, 2)), "unrotated farm footprint is three by two")  # Base footprint.

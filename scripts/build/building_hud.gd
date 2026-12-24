@@ -22,6 +22,8 @@ var selected_entry_id: String = ""  # Last inspected food, person or resource ca
 var scroll_row: int = 0  # First visible card row for future library expansion.
 var _manager: ConstructionManager = null  # Owning construction state controller.
 var _mouse_pos: Vector2 = Vector2.ZERO  # Latest viewport-space mouse location for hover feedback.
+var _world_hover: Dictionary = {}  # Placed map card data currently under the real mouse cursor.
+var _world_hover_key: String = ""  # Stable type and id used to repaint only on hover change.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
@@ -35,6 +37,36 @@ func configure(manager: ConstructionManager) -> void:  # Connect UI to catalog, 
 # Requests a redraw after construction state, resources or preview validity changes.
 func refresh() -> void:  # Called by manager after state mutations.
 	queue_redraw()  # Schedule the custom interface to repaint.
+
+
+# Detects when the mouse cursor moves onto or away from an individual placed map card.
+func _process(_delta: float) -> void:  # Poll cards under the cursor because the map can move beneath a stationary mouse.
+	if _manager == null or _manager.camera == null:  # Wait until attached to a live world.
+		return  # Nothing to inspect yet.
+	var next_hover: Dictionary = {}  # Fresh hover data.
+	var next_key: String = ""  # Fresh stable hover identity.
+	if menu_open == 0 and _manager.placement_active == 0 and _mouse_pos != Vector2.ZERO and _pointer_over_topbar() == 0:  # Only inspect visible map cards outside menus and UI controls.
+		next_hover = _manager.get_hovered_card(_manager.camera.get_global_mouse_position())  # O(1) occupancy lookup at map cursor.
+		if next_hover.has("definition"):  # Building card data.
+			next_key = "building:" + (next_hover["definition"] as BuildingDefinition).id  # Stable building hover identity.
+		elif next_hover.has("entry"):  # Person, food, or unit card data.
+			next_key = "entry:" + (next_hover["entry"] as MenuEntry).id  # Stable entry hover identity.
+	if next_key != _world_hover_key:  # Repaint only when hover target changes.
+		_world_hover = next_hover  # Store current map card data.
+		_world_hover_key = next_key  # Store identity for change detection.
+		queue_redraw()  # Show or hide the map hover preview.
+
+
+# Reports whether the cursor lies over persistent navigation or resource controls.
+func _pointer_over_topbar() -> int:  # Avoid showing a map tooltip beneath top-bar buttons.
+	var layout: Dictionary = _layout()  # Current top-bar rectangles.
+	for item: Variant in layout["nav"] as Array:  # Navigation buttons.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Cursor over a navigation button.
+			return 1  # Suppress world hover.
+	for item: Variant in layout["pills"] as Array:  # Resource controls.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(_mouse_pos):  # Cursor over a resource pill.
+			return 1  # Suppress world hover.
+	return 0  # Cursor is over the map area.
 
 
 # Opens the selected navigation menu, closes it on repeat, or switches menus.
@@ -288,6 +320,10 @@ func _draw() -> void:  # Custom canvas paint callback.
 		_draw_placement_hint(layout, s)  # Controls and live validity.
 	elif not _manager.status_message.is_empty():  # Draw transient construction or lock message.
 		_draw_status_toast(layout, s)  # Bottom-left status message.
+	if menu_open == 1:  # Hover enlargement sits above menu but outside its panel.
+		_draw_menu_hover_preview(layout, s)  # Show the hovered menu card with its name and stats.
+	elif _manager.placement_active == 0 and not _world_hover.is_empty():  # Show map card details while hovering placed cards.
+		_draw_world_hover_preview(s)  # Enlarged card near cursor.
 
 
 # Draws the separate navigation buttons and current resource balances over the map edge.
@@ -312,7 +348,63 @@ func _draw_top_bar(layout: Dictionary, s: float) -> void:  # Compact navigation 
 		_text(Vector2(pill.position.x + 23.0 * s, pill.position.y + pill.size.y * 0.5 + float(fs) * 0.36), str(pill_data["label"]), fs, CREAM)  # Current balance text.
 
 
-# Draws the right-side card browser panel with category tabs and visible cards.
+# Finds the visible menu card under the pointer.
+func _hovered_menu_card(layout: Dictionary) -> Dictionary:  # Shared hover detection for input and enlarged preview.
+	for item: Variant in layout["cards"] as Array:  # Only cards in active menu can be hovered.
+		var card: Dictionary = item as Dictionary  # Card layout record.
+		if (card["rect"] as Rect2).has_point(_mouse_pos):  # Cursor is over this card.
+			return card  # Return data for preview.
+	return {}  # Not hovering a card.
+
+
+# Draws an enlarged copy of the hovered menu card with its name, image and stats beside the menu panel.
+func _draw_menu_hover_preview(layout: Dictionary, s: float) -> void:  # Hover inspection for menu cards.
+	var hovered: Dictionary = _hovered_menu_card(layout)  # Card currently under pointer.
+	if hovered.is_empty():  # No card hovered.
+		return  # Keep map unobstructed.
+	var panel: Rect2 = layout["panel"] as Rect2  # Menu panel bounds.
+	var preview_scale: float = s * 1.18  # Enlarged but still complete card.
+	var preview_size: Vector2 = Vector2(330.0 * preview_scale, CARD_HEIGHT * preview_scale)  # Natural enlarged card dimensions.
+	var gap: float = 24.0 * s  # Separation between detail card and menu.
+	var margin: float = 24.0 * s  # Screen safety margin.
+	var x: float = panel.position.x - gap - preview_size.x  # Prefer the visible map side left of the drawer.
+	if x < margin:  # No room beside panel on narrow screens.
+		return  # Avoid covering the menu or overflowing screen.
+	var y: float = clampf(panel.position.y, margin, maxf(margin, size.y - margin - preview_size.y))  # Keep card vertically inside screen.
+	_draw_preview_card(hovered, Rect2(x, y, preview_size.x, preview_size.y), preview_scale)  # Enlarged named stats card.
+
+
+# Draws an enlarged placed map card near the cursor with its name and stats.
+func _draw_world_hover_preview(s: float) -> void:  # Hover inspection for placed buildings, people, food, and units.
+	if _world_hover.is_empty():  # No placed card under pointer.
+		return  # Nothing to show.
+	var preview_scale: float = s * 1.18  # Enlarged readable map card.
+	var preview_size: Vector2 = Vector2(330.0 * preview_scale, CARD_HEIGHT * preview_scale)  # Natural card dimensions.
+	var margin: float = 24.0 * s  # Screen safety margin.
+	if preview_size.x > size.x - margin * 2.0 or preview_size.y > size.y - margin * 2.0:  # Viewport too small for a complete preview.
+		return  # Do not overflow screen.
+	var offset: Vector2 = Vector2(28.0 * s, 22.0 * s)  # Offset away from cursor so original tiny card stays visible.
+	var position: Vector2 = _mouse_pos + offset  # Start right/below cursor.
+	if position.x + preview_size.x > size.x - margin:  # Flip to left side near right edge.
+		position.x = _mouse_pos.x - offset.x - preview_size.x  # Place preview left of cursor.
+	if position.y + preview_size.y > size.y - margin:  # Flip above near bottom edge.
+		position.y = _mouse_pos.y - offset.y - preview_size.y  # Place preview above cursor.
+	position.x = clampf(position.x, margin, maxf(margin, size.x - margin - preview_size.x))  # Stay in screen horizontally.
+	position.y = clampf(position.y, margin, maxf(margin, size.y - margin - preview_size.y))  # Stay in screen vertically.
+	_draw_preview_card(_world_hover, Rect2(position, preview_size), preview_scale)  # Draw enlarged hovered map card.
+
+
+# Paints the popup backing and reuses the existing complete card renderers for consistent name and stats.
+func _draw_preview_card(source: Dictionary, rect: Rect2, scale_value: float) -> void:  # Shared enlarged hover card.
+	var pad: float = 7.0 * scale_value  # Glow inset for popup backdrop.
+	_box(Rect2(rect.position - Vector2.ONE * pad, rect.size + Vector2.ONE * pad * 2.0), Color(0.055, 0.043, 0.034, 0.97), GOLD, 2.0 * scale_value, 13.0 * scale_value)  # Popup frame separates card from map.
+	if source.has("definition"):  # Building card data.
+		_draw_card({"rect": rect, "definition": source["definition"] as BuildingDefinition}, scale_value)  # Enlarged building card with name and stats.
+	elif source.has("entry"):  # Person, food, unit, or resource card data.
+		_draw_entry_card({"rect": rect, "entry": source["entry"] as MenuEntry}, scale_value)  # Enlarged entry card with details.
+
+
+# Draws the right-side removable panel with category tabs and visible cards.
 func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu.
 	var panel: Rect2 = layout["panel"] as Rect2  # Panel outer rectangle.
 	_box(panel, Color(0.090, 0.071, 0.058, 0.975), Color("b29362"), 2.0 * s, 14.0 * s)  # Ordinary drawer panel beside the map.

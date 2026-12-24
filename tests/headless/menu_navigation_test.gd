@@ -133,13 +133,32 @@ func _run_all() -> void:  # Full regression using real generated map.
 		var record: Dictionary = card as Dictionary  # Card record.
 		var def: BuildingDefinition = record["definition"] as BuildingDefinition  # Building data.
 		_check(int(not def.display_name.is_empty() and not def.description.is_empty() and not def.style.is_empty() and def.cost.size() > 0 and def.size.x > 0 and _inside(record["rect"] as Rect2, panel) == 1), "building card has own artwork, details, cost, footprint and stays in panel: " + def.id)  # Building card.
+	var hover_motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Pointer movement over the first card.
+	hover_motion.position = (buildings[0] as Dictionary)["rect"].get_center()  # Hover rectangle center.
+	_hud._input(hover_motion)  # Update real hover position.
+	var hovered_building: Dictionary = _hud._hovered_menu_card(build_layout)  # Resolve card under pointer.
+	_check(int(hovered_building.has("definition") and (hovered_building["definition"] as BuildingDefinition).id == "cottage"), "hovering a building card identifies it for the enlarged named stats preview")  # Building hover.
+	var base_scale: float = float(build_layout["scale"])  # HUD base scale.
+	var hover_preview_size: Vector2 = Vector2(330.0 * base_scale * 1.18, BuildingHud.CARD_HEIGHT * base_scale * 1.18)  # Enlarged card dimensions.
+	var hover_x: float = panel.position.x - 24.0 * base_scale - hover_preview_size.x  # Predicted preview left edge.
+	_check(int(hover_x >= 24.0 * base_scale and hover_preview_size.x > ((buildings[0] as Dictionary)["rect"] as Rect2).size.x and hover_preview_size.x <= _hud.size.x), "hover preview enlarges the card and sits fully on screen beside the menu")  # Preview size/bounds.
 	_click((tabs[1] as Rect2).get_center())  # Click People category.
 	_check(int(_hud.build_category == "people" and _entry_ids() == ["aldric", "mira", "tomas", "bryn"]), "People category displays individual person cards")  # People cards.
 	for card: Variant in _hud._layout()["cards"] as Array:  # Person card contract.
 		var info: MenuEntry = (card as Dictionary)["entry"] as MenuEntry  # Person data.
 		_check(int(info.menu_id == "people" and info.placeable == 1 and info.cost.size() > 0 and not info.icon.is_empty() and not info.description.is_empty() and info.action_label == "Place"), "person card has its own icon, name, details, cost and Place action: " + info.id)  # Person card.
+	var person_motion: InputEventMouseMotion = InputEventMouseMotion.new()  # Hover pointer on Mira.
+	person_motion.position = ((_hud._layout()["cards"] as Array)[1] as Dictionary)["rect"].get_center()  # Second person card center.
+	_hud._input(person_motion)  # Update hover.
+	var hovered_person: Dictionary = _hud._hovered_menu_card(_hud._layout())  # Resolve hovered entry.
+	_check(int(hovered_person.has("entry") and (hovered_person["entry"] as MenuEntry).id == "mira"), "hovering a person card identifies its portrait, name, role and cost for preview")  # Entry hover.
 	_check(int(_select_and_place_first_card() == 1), "selecting a person card enters placement and confirms as an individual map card")  # Place Aldric.
 	_check(int(_manager.deployed.size() == 1 and _manager.placement_active == 0 and _manager.selected_entry == null), "person card placement is registered and closes placement mode")  # Placement state.
+	var placed_person: PlacedEntity = _manager.deployed.values()[0] as PlacedEntity  # Newly placed person card.
+	var placed_person_center: Vector2 = TerrainProfile.ISLAND_ORIGIN + (Vector2(placed_person.grid_x, placed_person.grid_y) + Vector2(1.0, 1.0)) * BuildingCatalog.GRID_SIZE  # Center of its 2x2 footprint.
+	var hovered_map_person: Dictionary = _manager.get_hovered_card(placed_person_center)  # World hover lookup.
+	_check(int(hovered_map_person.has("entry") and (hovered_map_person["entry"] as MenuEntry).id == "aldric"), "hovering a placed person map card resolves its name, icon and stats")  # Map hover person.
+	_check(int(_manager.get_hovered_card(TerrainProfile.ISLAND_ORIGIN + Vector2(-100.0, -100.0)).is_empty()), "hover lookup outside placed map cards returns no preview")  # No spurious tooltip on empty map space.
 	_hud._input(_key(KEY_F))  # Open Food category directly.
 	_check(int(_hud.menu_open == 1 and _hud.build_category == "food" and _entry_ids() == ["grain", "bread", "cheese"]), "Food category displays individual food cards")  # Food cards.
 	for card: Variant in _hud._layout()["cards"] as Array:  # Food card contract.

@@ -484,3 +484,20 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
 	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+
+
+# Returns the individual placed card under a world-space cursor position for hover inspection.
+func get_hovered_card(world_position: Vector2) -> Dictionary:  # O(1) lookup from occupancy to placed card data.
+	var cell: Vector2i = Vector2i(int(floor((world_position.x - TerrainProfile.ISLAND_ORIGIN.x) / BuildingCatalog.GRID_SIZE)), int(floor((world_position.y - TerrainProfile.ISLAND_ORIGIN.y) / BuildingCatalog.GRID_SIZE)))  # World cursor to island grid cell.
+	if not occupancy.has(cell):  # Cursor outside every placed card footprint.
+		return {}  # No hover preview.
+	var uid: String = str(occupancy[cell])  # Owning placed instance identifier.
+	if placed.has(uid):  # Building card.
+		var plot: PlacedBuilding = placed[uid] as PlacedBuilding  # Placed building record.
+		var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve building stats.
+		return {"type": "building", "definition": definition} if definition != null else {}  # Return data for preview.
+	if deployed.has(uid):  # Person, food, or unit card.
+		var entity: PlacedEntity = deployed[uid] as PlacedEntity  # Placed entry record.
+		var info: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve entry stats.
+		return {"type": "entry", "entry": info} if info != null else {}  # Return data for preview.
+	return {}  # Unknown owner cannot be inspected.
