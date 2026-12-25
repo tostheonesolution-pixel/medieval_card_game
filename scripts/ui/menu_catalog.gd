@@ -6,22 +6,45 @@ var _by_id: Dictionary = {}  # O(1) lookup from stable entry id to MenuEntry.
 var _all: Array[MenuEntry] = []  # Ordered registry used by the unified all-card search index.
 
 
-# Builds the initial test entries for every non-building menu.
-func _init() -> void:  # Populate small expansion-ready libraries.
-	_add("grain", "food", "Golden Grain", "Harvested wheat sheaves kept as an emergency grain store.", "grain", Color("d8b458"), "Stored", "", "", "Provisions", "Golden Grain is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {}, {"food_type": "Grain", "nutrition": "12 nourishment per portion • long-lasting staple"})  # Legacy food world card, never menu-selectable.
-	_add("bread", "food", "Fresh Bread", "Warm loaves from the communal ovens, kept stocked for the settlement's workers.", "bread", Color("cf995e"), "Stored", "", "", "Provisions", "Fresh Bread is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {}, {"food_type": "Bread", "nutrition": "18 nourishment per loaf • filling daily fare"})  # Legacy food world card, never menu-selectable.
-	_add("cheese", "food", "Farmhouse Cheese", "Aged wheels of cheese packed for storage, sturdy fare for a growing settlement.", "cheese", Color("e1c65a"), "Stored", "", "", "Provisions", "Farmhouse Cheese is an internal world-card template for older saves; it is not sold in the Build Menu.", 0, {}, {"food_type": "Cheese", "nutrition": "24 nourishment per wheel • rich and long-lasting"})  # Legacy food world card, never menu-selectable.
-	_add("spearman", "units", "Militia Spearman", "A wandering foot soldier carrying a spear and round shield who settles in the realm.", "spearman", Color("a38b68"), "Stationed", "", "", "Wandering unit", "Militia Spearman is a wandering unit who may appear at random on the independent map.", 0, {}, {"unit_type": "Infantry", "health": 120, "damage": 18, "abilities": "Shield Wall • Brace • Formation Guard"})  # Random world unit template, never sold.
-	_add("archer", "units", "Longbow Archer", "A wandering archer carrying a yew bow and a quiver of goose-fletched arrows across the kingdom.", "archer", Color("88a36f"), "Stationed", "", "", "Wandering unit", "Longbow Archer is a wandering unit who may appear at random on the independent map.", 0, {}, {"unit_type": "Ranged infantry", "health": 85, "damage": 24, "abilities": "Volley • Long Shot • Overwatch"})  # Random world unit template, never sold.
-	_add("knight", "units", "Mounted Knight", "A wandering armoured rider on a barded warhorse travelling through the realm.", "knight", Color("8f9fbd"), "Stationed", "", "", "Wandering unit", "Mounted Knight is a wandering unit who may appear at random on the independent map.", 0, {}, {"unit_type": "Heavy cavalry", "health": 180, "damage": 32, "abilities": "Charge • Trample • Heavy Armour"})  # Random world unit template, never sold.
-	_add("gold", "resources", "Gold Crowns", "Minted coin used to pay builders, artisans and traders throughout the realm.", "gold", Color("e2b64f"), "Inspect", "gold", "In treasury", "", "Gold pays for construction and trade.", 0, {}, {"resource_type": "Currency", "usage": "Pays construction costs, wages and trade."})  # Live treasury resource card.
-	_add("wood", "resources", "Seasoned Timber", "Rough-cut planks and beams for homes, stalls and scaffolds.", "wood", Color("bd8050"), "Inspect", "wood", "In stock", "", "Timber is required by most buildings.", 0, {}, {"resource_type": "Timber", "usage": "Construction material for homes, workshops and scaffolds."})  # Live timber resource card.
-	_add("stone", "resources", "Quarried Stone", "Dressed blocks for walls, towers and civic foundations.", "stone", Color("a9b3b8"), "Inspect", "stone", "In stock", "", "Stone is needed for durable masonry.", 0, {}, {"resource_type": "Masonry stone", "usage": "Builds durable walls, towers and foundations."})  # Live stone resource card.
-	_add("food_stock", "resources", "Food Stores", "The settlement's edible reserves, counted as one common pantry stock.", "grain", Color("98c96b"), "Inspect", "food", "In storage", "", "Food feeds the settlement and supports construction.", 0, {}, {"resource_type": "Provisions", "usage": "Feeds residents and supplies construction provisions."})  # Live food resource card.
+# Builds every non-building menu template from validated central database records.
+func _init(database: CardDatabase = null) -> void:  # Populate purely from CardDatabase.
+	if database == null:  # Safe empty fallback for direct construction.
+		return  # No hardcoded fallback library.
+	for record: Dictionary in database.get_all():  # Every validated central definition.
+		if str(record.get("kind", "")) == "building":  # Buildings belong in BuildingCatalog.
+			continue  # Do not duplicate building definitions here.
+		_load_record(record)  # Convert all food, units, resources, animals and treasures.
+
+
+# Converts one validated central record into a reusable non-building menu entry.
+func _load_record(record: Dictionary) -> void:  # Data-driven conversion, no per-card branches.
+	var kind: String = str(record["kind"])  # Validated kind.
+	var menu_id: String = "people"  # Safe fallback menu bucket.
+	if kind == "food":  # Food.
+		menu_id = "food"  # Food templates.
+	elif kind == "unit":  # Wandering military units.
+		menu_id = "units"  # Internal unit menu bucket.
+	elif kind == "resource":  # Resource cards.
+		menu_id = "resources"  # Resource menu.
+	elif kind == "animal":  # Future animal catalog cards.
+		menu_id = "animals"  # Animal category bucket.
+	elif kind == "treasure":  # Future treasure catalog cards.
+		menu_id = "treasures"  # Treasure category bucket.
+	var grid: Array = record.get("grid_size", [2, 2]) as Array  # Authored grid pair.
+	var data: Dictionary = {"id": str(record["id"]), "menu": menu_id, "category": str(record["category"]), "name": str(record["name"]), "description": str(record.get("description", "")), "icon": str(record.get("icon", "grain")), "tint": Color(str(record.get("tint", "c7a35a"))), "action": str(record.get("action", "Inspect")), "quantity_key": str(record.get("quantity_key", "")), "quantity_label": str(record.get("quantity_label", "")), "status_text": str(record.get("status_text", "")), "detail": str(record.get("detail", "")), "placeable": int(record.get("placeable", 0)), "cost": record.get("cost", {}) as Dictionary, "grid_size": Vector2i(int(grid[0]), int(grid[1])), "tooltip_data": record.get("tooltip_data", {}) as Dictionary}  # Normalize central schema to MenuEntry schema.
+	if _by_id.has(str(data["id"])):  # Duplicate runtime guard.
+		return  # Keep first registered entry.
+	_by_id[str(data["id"])] = MenuEntry.new(data)  # Reuse existing MenuEntry model.
+	_all.append(_by_id[str(data["id"])] as MenuEntry)  # Ordered searchable registry.
+	if not _by_menu.has(menu_id):  # Create menu bucket.
+		_by_menu[menu_id] = []  # Ordered bucket.
+	(_by_menu[menu_id] as Array).append(_by_id[str(data["id"])] as MenuEntry)  # Insert.
 
 
 # Registers one data row under its owning menu and stable identifier.
 func _add(id: String, menu: String, display_name: String, description: String, icon: String, tint: Color, action: String, quantity_key: String, quantity_label: String, status_text: String, detail: String, placeable: int = 0, cost: Dictionary = {}, tooltip_data: Dictionary = {}) -> void:  # Create and index one menu entry.
+	if _by_id.has(id):  # Prevent duplicate runtime card registration.
+		return  # Keep first definition.
 	var entry: MenuEntry = MenuEntry.new({"id": id, "menu": menu, "category": CardCategory.from_menu(menu), "name": display_name, "description": description, "icon": icon, "tint": tint, "action": action, "quantity_key": quantity_key, "quantity_label": quantity_label, "status_text": status_text, "detail": detail, "placeable": placeable, "cost": cost, "grid_size": Vector2i(2, 2), "tooltip_data": tooltip_data})  # Build reusable record with unified card category and optional tooltip metadata.
 	_by_id[id] = entry  # Index for O(1) lookup.
 	_all.append(entry)  # Register every current and future entry for unified card search.
