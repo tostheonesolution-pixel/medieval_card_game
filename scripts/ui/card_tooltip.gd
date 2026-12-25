@@ -51,6 +51,7 @@ static func build(card: Dictionary, manager: ConstructionManager) -> Dictionary:
 			skill_parts.append("%s %d" % [JobCatalog.skill_label(skill_id), int(person.skills.get(skill_id, 0))])  # Label and proficiency.
 		rows.append(_row("Skills", " • ".join(skill_parts)))  # Strongest skills.
 		rows.append(_row("Talent", JobCatalog.skill_label(person.talent)))  # Natural aptitude adds useful context.
+		rows.append(_row("Current routine", "%s • %s • %s" % [person.routine_activity, person.routine_location, person.routine_weather_reaction]))  # Live daily routine and weather reaction.
 		return {"kind": "Human", "title": person.person_name, "rows": rows}  # Complete human tooltip.
 	if card.has("entry"):  # Menu-backed food, animal, resource, unit or future treasure template.
 		var entry: MenuEntry = card["entry"] as MenuEntry  # Entry data.

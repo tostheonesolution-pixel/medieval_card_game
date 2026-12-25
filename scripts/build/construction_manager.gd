@@ -17,6 +17,7 @@ var population: PopulationState = null  # Persistent roster of real people with 
 var unit_arrivals: UnitArrivalState = null  # Persistent random timer, type and location generator for units.
 var performance: PerformanceGovernor = null  # Runtime-only adaptive quality governor for CPU, RAM and FPS safeguards.
 var card_index: CardIndex = null  # Unified live index of every individual card for cross-category search.
+var world_sim: WorldSimulation = null  # Persistent synchronized clock, calendar, weather, season and temperature.
 var placed: Dictionary = {}  # O(1) map from instance uid to PlacedBuilding.
 var deployed: Dictionary = {}  # O(1) map from instance uid to placed person, food, or unit card.
 var occupancy: Dictionary = {}  # O(1) map from grid Vector2i cell to occupying instance uid.
@@ -48,6 +49,8 @@ var _hud_canvas: CanvasLayer = null  # High-layer canvas hosting the interface a
 var _cursor_layer: CanvasLayer = null  # Highest UI-only canvas hosting the custom pointer.
 var _cursor: GameCursor = null  # Custom arrow rendered above every game object without consuming input.
 var _cursor_context_key: String = ""  # Cheap cache key avoids rebuilding HUD layout every frame while cursor context is unchanged.
+var _atmosphere_layer: CanvasLayer = null  # Screen-space atmosphere layer between world art and HUD.
+var _atmosphere: WorldAtmosphere = null  # Full-map day/night lighting and weather visualizer.
 
 
 # Schedules automatic attachment when launched as the real game autoload.
@@ -98,6 +101,7 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	unit_arrivals = UnitArrivalState.new()  # Fresh random unit arrival scheduler before loading saved timer.
 	performance = PerformanceGovernor.new()  # Fresh runtime-only adaptive quality governor.
 	card_index = CardIndex.new(self)  # Single search pipeline reading every live card source.
+	world_sim = WorldSimulation.new()  # Fresh clock/weather before loading saved environment.
 	save_store = GameSaveStore.new(explicit_save_path)  # Resolve persistent save path or test override.
 	placed.clear()  # Clear placed instance registry first.
 	deployed.clear()  # Clear placed people, food, and units first.
@@ -131,6 +135,8 @@ func _clear_runtime_nodes() -> void:  # Clear old visual state without touching 
 		_cursor.queue_free()  # Remove old custom pointer safely.
 	if _cursor_layer != null and is_instance_valid(_cursor_layer):  # Remove its dedicated topmost canvas.
 		_cursor_layer.queue_free()  # Defer safe UI cleanup.
+	if _atmosphere_layer != null and is_instance_valid(_atmosphere_layer):  # Remove atmosphere canvas when present.
+		_atmosphere_layer.queue_free()  # Defer safe overlay cleanup.
 	if _hud_canvas != null and is_instance_valid(_hud_canvas):  # Remove the previous HUD canvas when present.
 		_hud_canvas.queue_free()  # Defer safe UI cleanup.
 	if _layer != null and is_instance_valid(_layer):  # Remove the previous world layer when present.
@@ -140,6 +146,8 @@ func _clear_runtime_nodes() -> void:  # Clear old visual state without touching 
 	_cursor = null  # Clear stale custom cursor reference immediately.
 	_cursor_layer = null  # Clear stale cursor canvas reference immediately.
 	_cursor_context_key = ""  # Reset cursor context cache after detaching UI.
+	_atmosphere = null  # Clear stale atmosphere renderer reference.
+	_atmosphere_layer = null  # Clear stale atmosphere canvas reference.
 	_layer = null  # Clear stale layer reference immediately.
 	_attached = 0  # Mark detached until installation completes.
 
@@ -150,6 +158,15 @@ func _install_runtime_nodes() -> void:  # Build child nodes in dependency order.
 	_layer.name = "BuildingPlacementLayer"  # Stable scene-tree name for diagnostics.
 	world.add_child(_layer)  # Add it above terrain beneath the world root.
 	_layer.configure(self)  # Connect renderer to manager state.
+	_atmosphere_layer = CanvasLayer.new()  # Separate screen-space lighting/weather canvas.
+	_atmosphere_layer.name = "WorldAtmosphereLayer"  # Stable tree name.
+	_atmosphere_layer.layer = 10  # Above terrain/buildings and cards, below HUD twenty and cursor one hundred.
+	world.add_child(_atmosphere_layer)  # Attach overlay without enclosing or replacing the map.
+	_atmosphere = WorldAtmosphere.new()  # Full-screen procedural atmosphere and moving weather.
+	_atmosphere.name = "WorldAtmosphere"  # Stable tree name.
+	_atmosphere.configure(self)  # Connect to synchronized simulation.
+	_atmosphere_layer.add_child(_atmosphere)  # Enter CanvasLayer.
+	_atmosphere.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)  # Cover entire independent map view.
 	_hud_canvas = CanvasLayer.new()  # Allocate a separate screen-space UI canvas.
 	_hud_canvas.name = "ConstructionHudLayer"  # Stable tree name for the UI layer.
 	_hud_canvas.layer = 20  # Keep cards above terrain and world art.
@@ -179,6 +196,8 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 	var population_count: int = population.people.size() if population != null else 0  # O(1) resident workload measure.
 	var card_count: int = placed.size() + deployed.size()  # O(1) placed-card workload measure.
 	performance.update(delta, Engine.get_frames_per_second(), population_count, card_count, get_under_construction_count())  # Dynamically adjust cadence without restart.
+	if world_sim != null:  # Synchronized environment clock runs every active frame.
+		world_sim.advance(delta)  # Advance exact two-real-hour day, seasons and random weather together.
 	_advance_population(delta)  # People arrive and needs change continuously.
 	_advance_unit_arrivals(delta)  # Units arrive randomly on their own schedule and map locations.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
@@ -263,7 +282,7 @@ func _advance_population(delta: float) -> void:  # Real-time population driver.
 		return  # No full NPC pass every rendered frame at lower quality tiers.
 	var elapsed_step: float = _population_sim_accumulator  # Preserve all elapsed gameplay time.
 	_population_sim_accumulator = 0.0  # Reset accumulator after consuming elapsed time.
-	var changed: int = population.advance(elapsed_step)  # Advance arrivals and every individual energy/hunger by full elapsed time.
+	var changed: int = population.advance(elapsed_step, world_sim)  # Advance arrivals, routines, needs and weather reactions by full elapsed time.
 	if changed == 0:  # No residents or changes yet.
 		return  # Skip redraw/save work.
 	_population_ui_accumulator += elapsed_step  # Accumulate UI cadence.
@@ -629,7 +648,7 @@ func save_state() -> int:  # Save every construction change immediately.
 	var entity_rows: Array = []  # JSON array of placed people, food, and unit cards.
 	for item: Variant in deployed.values():  # Preserve deployed individual cards.
 		entity_rows.append((item as PlacedEntity).to_save_data())  # Append serializable entity data.
-	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows, "population": population.save_data() if population != null else {}, "unit_arrivals": unit_arrivals.save_data() if unit_arrivals != null else {}})  # Persist economy, buildings, deployed cards, residents and random unit scheduling atomically.
+	var saved: int = save_store.save_data({"version": 1, "bank": bank.to_save_data(), "buildings": rows, "placed_entries": entity_rows, "population": population.save_data() if population != null else {}, "unit_arrivals": unit_arrivals.save_data() if unit_arrivals != null else {}, "world_simulation": world_sim.save_data() if world_sim != null else {}})  # Persist economy, buildings, cards, residents, random unit scheduling and world clock/weather atomically.
 	if saved == 0:  # Surface persistence failure without discarding the placed building.
 		status_message = "Warning: save file could not be written"  # Tell the player.
 	return saved  # Return persistence result.
@@ -641,6 +660,7 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 	if data.is_empty():  # Fresh game keeps starting resources.
 		return  # No saved buildings to restore.
 	bank.apply_save_data(data.get("bank", {}) as Dictionary)  # Restore economy first.
+	world_sim.load_data(data.get("world_simulation", {}) as Dictionary)  # Restore exact clock, day, season, weather and RNG.
 	population.load_data(data.get("population", {}) as Dictionary)  # Restore residents, skills, assignments and arrivals.
 	unit_arrivals.load_data(data.get("unit_arrivals", {}) as Dictionary)  # Restore random unit timer, RNG and lifetime count.
 	_last_population_event_serial = population.event_serial  # Do not replay already-announced arrivals on reload.
@@ -663,6 +683,7 @@ func _load_persisted_state() -> void:  # Rebuild runtime state from the save sys
 		if entry == null or evaluate_site_cells(entry.grid_size, entity.grid_x, entity.grid_y) != "":  # Skip unknown entries or now-invalid locations; random units remain valid templates.
 			continue  # Preserve valid placed cards only.
 		_commit_entity(entity)  # Restore individual map card and occupied cells.
+	population.update_routines(world_sim)  # Synchronize every resident's schedule and weather reaction with restored time.
 
 
 # Reloads persisted state into the live attached world (used for save/load verification).
@@ -679,6 +700,7 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	_next_entity_uid = 1  # Reset entity id allocator.
 	_save_progress_accumulator = 0.0  # Reset construction autosave timer.
 	population = PopulationState.new()  # Clear old residents before restoring saved population.
+	world_sim = WorldSimulation.new()  # Clear old clock/weather before loading saved environment.
 	unit_arrivals = UnitArrivalState.new()  # Clear old random unit scheduler before loading.
 	_population_ui_accumulator = 0.0  # Reset need-bar repaint timer.
 	_population_save_accumulator = 0.0  # Reset population autosave timer.
@@ -706,7 +728,7 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "performance": performance.get_state() if performance != null else {}, "population_tick_interval": performance.get_population_tick_interval() if performance != null else 0.1, "animation_interval": performance.get_animation_interval() if performance != null else 0.0, "save_interval": performance.get_save_interval() if performance != null else 15.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "world_simulation": world_sim.save_data() if world_sim != null else {}, "performance": performance.get_state() if performance != null else {}, "population_tick_interval": performance.get_population_tick_interval() if performance != null else 0.1, "animation_interval": performance.get_animation_interval() if performance != null else 0.0, "save_interval": performance.get_save_interval() if performance != null else 15.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
 
 
 # Returns how many placed buildings are still actively under construction.
@@ -775,6 +797,7 @@ func assign_person_job(uid: String, job_id: String) -> int:  # Player-driven job
 	if person == null:  # Unknown id.
 		return 0  # Assignment failed.
 	person.job = job_id  # Store player's explicit choice.
+	population.update_routines(world_sim)  # Immediately switch this resident's purposeful workplace schedule.
 	status_message = "%s now works as %s." % [person.person_name, JobCatalog.job_label(job_id)] if not job_id.is_empty() else "%s is now unassigned." % person.person_name  # Readable confirmation.
 	save_state()  # Persist assignment immediately.
 	_refresh_visuals()  # Update person cards and detail panel.
@@ -804,6 +827,7 @@ func assign_person_housing(uid: String, housing_uid: String, whole_family: int =
 	else:  # Individual housing assignment.
 		person.housing_id = housing_uid  # Store explicit player choice only.
 		status_message = "Housed %s in %s." % [person.person_name, get_housing_label(housing_uid)] if not housing_uid.is_empty() else "Cleared housing for %s." % person.person_name  # Feedback.
+	population.update_routines(world_sim)  # Immediately switch this resident or family to housed/unhoused routine.
 	save_state()  # Persist assignment immediately.
 	_refresh_visuals()  # Update cards and open detail panel.
 	return 1  # Assignment succeeded.

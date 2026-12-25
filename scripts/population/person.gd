@@ -18,6 +18,14 @@ var job: String = ""  # Player-assigned job; empty until the player chooses.
 var housing_id: String = ""  # Player-assigned residential building uid; empty until player chooses.
 var energy: float = 100.0  # Current energy level 0..100.
 var hunger: float = 20.0  # Current hunger level 0..100.
+var comfort: float = 82.0  # Current comfort influenced by weather, shelter and routine.
+var routine_phase: String = "morning"  # Current time-of-day phase.
+var routine_activity: String = "Eating breakfast"  # Current purposeful scheduled activity.
+var routine_location: String = "Makeshift camp"  # Current routine destination.
+var routine_home: String = "Makeshift camp"  # Assigned home or temporary camp for unhoused residents.
+var routine_workplace: String = "Village Common"  # Assigned workplace or community common for unassigned work.
+var routine_sleeping: int = 0  # Integer one only when sleeping in an assigned home.
+var routine_weather_reaction: String = "Comfortable"  # Current reaction to weather and temperature.
 
 
 # Restores one saved resident or builds an empty person record for controlled generation.
@@ -41,17 +49,31 @@ func _init(data: Dictionary = {}) -> void:  # Hydrate a resident from plain data
 	housing_id = str(data.get("housing_id", ""))  # Restore player-assigned house.
 	energy = clampf(float(data.get("energy", 100.0)), 0.0, 100.0)  # Restore energy.
 	hunger = clampf(float(data.get("hunger", 20.0)), 0.0, 100.0)  # Restore hunger.
+	comfort = clampf(float(data.get("comfort", 82.0)), 0.0, 100.0)  # Restore comfort.
+	routine_phase = str(data.get("routine_phase", "morning"))  # Restore current routine phase.
+	routine_activity = str(data.get("routine_activity", "Eating breakfast"))  # Restore scheduled activity.
+	routine_location = str(data.get("routine_location", "Makeshift camp"))  # Restore current destination.
+	routine_home = str(data.get("routine_home", "Makeshift camp"))  # Restore effective home.
+	routine_workplace = str(data.get("routine_workplace", "Village Common"))  # Restore effective workplace.
+	routine_sleeping = int(data.get("routine_sleeping", 0))  # Restore sleep state.
+	routine_weather_reaction = str(data.get("routine_weather_reaction", "Comfortable"))  # Restore weather reaction.
 
 
 # Serializes every persistent personal field for the game save system.
 func to_save_data() -> Dictionary:  # Export one resident.
-	return {"uid": uid, "name": person_name, "age": age, "gender": gender, "family_id": family_id, "family_name": family_name, "arrived_with_family": arrived_with_family, "family_size": family_size, "passion": passion, "talent": talent, "skills": skills.duplicate(), "job": job, "housing_id": housing_id, "energy": energy, "hunger": hunger}  # Plain JSON-compatible dictionary.
+	return {"uid": uid, "name": person_name, "age": age, "gender": gender, "family_id": family_id, "family_name": family_name, "arrived_with_family": arrived_with_family, "family_size": family_size, "passion": passion, "talent": talent, "skills": skills.duplicate(), "job": job, "housing_id": housing_id, "energy": energy, "hunger": hunger, "comfort": comfort, "routine_phase": routine_phase, "routine_activity": routine_activity, "routine_location": routine_location, "routine_home": routine_home, "routine_workplace": routine_workplace, "routine_sleeping": routine_sleeping, "routine_weather_reaction": routine_weather_reaction}  # Plain JSON-compatible dictionary.
 
 
 # Infers a stable gender for generated and legacy residents from the authored given name.
 static func gender_for_name(full_name: String) -> String:  # Legacy-compatible classification.
 	var given_name: String = full_name.get_slice(" ", 0)  # First token of generated full name.
 	return "Female" if FEMININE_NAMES.has(given_name) else "Male"  # Known feminine pool otherwise masculine default.
+
+
+# Returns this individual's purposeful daily schedule based on assigned profession and home.
+func get_daily_schedule() -> Array[Dictionary]:  # Every resident has an explicit routine; no aimless wandering.
+	var home: String = "Assigned home" if not housing_id.is_empty() else "Makeshift camp"  # Housed or temporary camp.
+	return [{"period": "Morning", "start": "05:00", "end": "06:30", "activity": "Wake up and eat breakfast", "location": home}, {"period": "Morning", "start": "06:30", "end": "08:00", "activity": "Travel to assigned duties", "location": JobCatalog.workplace_for(job)}, {"period": "Daytime", "start": "08:00", "end": "17:00", "activity": JobCatalog.task_for(job), "location": JobCatalog.workplace_for(job)}, {"period": "Evening", "start": "17:00", "end": "18:30", "activity": "Finish work and return home", "location": home}, {"period": "Evening", "start": "18:30", "end": "20:00", "activity": "Evening meal and rest", "location": home}, {"period": "Evening", "start": "20:00", "end": "21:00", "activity": "Rest before bed", "location": home}, {"period": "Night", "start": "21:00", "end": "05:00", "activity": "Sleep at home" if not housing_id.is_empty() else "Sleep rough at makeshift camp", "location": home}]  # Explicit routine schedule.
 
 
 # Returns the family status wording shown on cards and in the detail panel.

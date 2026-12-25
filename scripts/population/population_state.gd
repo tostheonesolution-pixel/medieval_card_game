@@ -1,6 +1,13 @@
 extends RefCounted  # Persistent population simulation: timed arrivals, families, needs and unique residents.
 class_name PopulationState  # Global class name for kingdom residents.
 
+const WEATHER_SUNNY: String = WorldSimulation.WEATHER_SUNNY  # Shared sunny condition alias.
+const WEATHER_CLOUDY: String = WorldSimulation.WEATHER_CLOUDY  # Shared cloudy condition alias.
+const WEATHER_RAIN: String = WorldSimulation.WEATHER_RAIN  # Shared heavy rain condition alias.
+const WEATHER_STORM: String = WorldSimulation.WEATHER_STORM  # Shared storm condition alias.
+const WEATHER_SNOW: String = WorldSimulation.WEATHER_SNOW  # Shared snowfall condition alias.
+const WEATHER_HEAT: String = WorldSimulation.WEATHER_HEAT  # Shared heatwave condition alias.
+
 const FIRST_NAMES: Array[String] = ["Aldric", "Mira", "Tomas", "Bryn", "Elara", "Rowan", "Cedric", "Isolde", "Garrick", "Maeve", "Darian", "Willa", "Oswin", "Freya", "Lucan", "Tessa", "Baldwin", "Maren", "Ansel", "Edith", "Corin", "Sera", "Harlan", "Nessa", "Orrin", "Yvaine", "Doran", "Petra", "Leif", "Maud", "Anselm", "Rhea", "Torin", "Sabine", "Edric", "Liora", "Gareth", "Nora", "Crispin", "Alina"]  # Names pooled for unique residents.
 const FAMILY_NAMES: Array[String] = ["Ashford", "Briarwood", "Caldwell", "Dunmore", "Eastwick", "Fairbrook", "Greymoor", "Hartley", "Ironwood", "Kendrick", "Larkspur", "Marlowe", "Northgate", "Oakenshield", "Pendragon", "Quill", "Ravenscroft", "Stonewell", "Thornbury", "Underhill", "Vale", "Westerly", "Yarrow", "Bramwell"]  # Surnames for alone arrivals and families.
 
@@ -136,8 +143,150 @@ func _arrive_family() -> void:  # Family-group arrival with shared surname.
 	event_serial += 1  # Notify UI.
 
 
-# Advances needs and arrival timing by real elapsed seconds.
-func advance(delta: float) -> int:  # Update population simulation without auto-assigning jobs or homes.
+# Recomputes one person's purposeful routine and current weather reaction.
+func _update_person_routine(person: Person, environment: WorldSimulation) -> int:  # Automatic personalized schedule.
+	if environment == null:  # No clock supplied.
+		return 0  # Keep existing state.
+	var hour: float = environment.get_hour()  # Current clock hour.
+	var home: String = "Assigned home" if not person.housing_id.is_empty() else "Makeshift camp"  # Housed or temporary unhoused routine.
+	var workplace: String = JobCatalog.workplace_for(person.job)  # Purposeful profession destination.
+	var activity: String = "Eating breakfast"  # Scheduled activity.
+	var location: String = home  # Scheduled location.
+	var sleeping: int = 0  # Only housed residents sleep at home.
+	var sheltered: int = 0  # Whether weather exposure is avoided now.
+	if hour >= 5.0 and hour < 6.5:  # Morning breakfast.
+		activity = "Eating breakfast"  # Wake up and eat.
+		location = home  # At assigned home or camp.
+		sheltered = int(not person.housing_id.is_empty())  # Assigned home provides shelter.
+	elif hour >= 6.5 and hour < 8.0:  # Morning travel.
+		activity = "Travelling to work" if not person.job.is_empty() else "Travelling to community duties"  # Purposeful commute.
+		location = "Road to " + workplace  # Named destination route.
+	elif hour >= 8.0 and hour < 17.0:  # Daytime assigned work.
+		activity = JobCatalog.task_for(person.job)  # Trade-specific task or community chores.
+		location = workplace  # Assigned workplace.
+	elif hour >= 17.0 and hour < 18.5:  # Evening return.
+		activity = "Returning home"  # Finish work and head home.
+		location = "Road to " + home  # Named route.
+	elif hour >= 18.5 and hour < 20.0:  # Evening meal.
+		activity = "Evening meal and rest"  # Supper.
+		location = home  # At home or makeshift camp.
+		sheltered = int(not person.housing_id.is_empty())  # Housed residents sheltered.
+	elif hour >= 20.0 and hour < 21.0:  # Rest before bed.
+		activity = "Resting at home" if not person.housing_id.is_empty() else "Resting at makeshift camp"  # Different unhoused routine.
+		location = home  # Current effective home.
+		sheltered = int(not person.housing_id.is_empty())  # Only assigned home shelters.
+	else:  # Night sleep.
+		if not person.housing_id.is_empty():  # Assigned home.
+			activity = "Sleeping at home"  # Protected sleep.
+			sleeping = 1  # Recovery enabled.
+			sheltered = 1  # Indoors.
+		else:  # No assigned home.
+			activity = "Sleeping rough at makeshift camp"  # Distinct unhoused routine.
+			sheltered = 0  # Exposed to weather.
+		location = home  # Assigned home or makeshift camp.
+	var reaction: String = _weather_reaction(environment, sheltered)  # Weather/temperature reaction.
+	var changed: int = int(person.routine_phase != environment.get_time_period() or person.routine_activity != activity or person.routine_location != location or person.routine_home != home or person.routine_workplace != workplace or person.routine_sleeping != sleeping or person.routine_weather_reaction != reaction)  # Detect state update.
+	person.routine_phase = environment.get_time_period()  # Persist current phase.
+	person.routine_activity = activity  # Persist activity.
+	person.routine_location = location  # Persist destination.
+	person.routine_home = home  # Persist effective home assignment.
+	person.routine_workplace = workplace  # Persist effective workplace assignment.
+	person.routine_sleeping = sleeping  # Persist sleep state.
+	person.routine_weather_reaction = reaction  # Persist reaction text.
+	return changed  # Caller marks dirty when routine changed.
+
+
+# Builds a concise reaction to current weather and temperature for sheltered or exposed people.
+func _weather_reaction(environment: WorldSimulation, sheltered: int) -> String:  # Human weather reaction.
+	var weather: String = environment.weather_id  # Active condition.
+	var temperature: float = environment.get_temperature_c()  # Felt temperature.
+	if sheltered == 1:  # Inside assigned home.
+		if weather == WEATHER_HEAT or weather == WEATHER_SUNNY:  # Warm weather.
+			return "Comfortable indoors at %d°C" % int(round(temperature))  # Sheltered comfort.
+		return "Sheltered indoors from the %s" % str(WorldSimulation.WEATHER_LABELS.get(weather, "weather")).to_lower()  # Protected from bad weather.
+	if weather == WEATHER_HEAT:  # Exposed heat.
+		return "Slowing in the extreme heat (%d°C)" % int(round(temperature))  # Heat reaction.
+	if weather == WEATHER_STORM:  # Exposed storm.
+		return "Bracing against the storm"  # Storm reaction.
+	if weather == WEATHER_RAIN:  # Exposed rain.
+		return "Soaked by the heavy rain"  # Rain reaction.
+	if weather == WEATHER_SNOW:  # Exposed snow.
+		return "Shivering in the snowfall"  # Snow reaction.
+	if weather == WEATHER_CLOUDY:  # Overcast.
+		return "Cool under grey skies"  # Cloudy reaction.
+	return "Enjoying clear weather" if temperature >= 8.0 else "Chilly in the clear air"  # Sunny reaction with temperature.
+
+
+# Applies weather exposure and routine recovery to one person's needs.
+func _apply_routine_weather(person: Person, delta: float, environment: WorldSimulation, energy_change: float, hunger_change: float) -> Array[float]:  # Returns adjusted energy and hunger deltas.
+	var activity: String = person.routine_activity  # Scheduled activity.
+	if person.routine_sleeping == 1:  # Housed night sleep.
+		energy_change += delta * 0.095  # Rest restores energy.
+	elif activity == "Eating breakfast":  # Breakfast.
+		energy_change += delta * 0.050  # Morning meal restores energy above resting metabolism.
+	elif activity == "Evening meal and rest":  # Supper and rest.
+		energy_change += delta * 0.030  # Recover after work.
+	elif activity == "Resting at home" or activity == "Resting at makeshift camp":  # Evening rest.
+		energy_change += delta * 0.035  # Restore energy.
+	if activity == "Eating breakfast":  # Breakfast satisfies hunger.
+		hunger_change -= delta * 0.060  # Meal lowers hunger.
+	elif activity == "Evening meal and rest":  # Evening meal.
+		hunger_change -= delta * 0.035  # Supper reduces hunger.
+	elif person.routine_sleeping == 1:  # Sleep slows appetite.
+		hunger_change *= 0.45  # Overnight metabolism.
+	var housed: int = int(not person.housing_id.is_empty())  # Assigned home available.
+	var sheltered: int = int(housed == 1 and (person.routine_sleeping == 1 or activity == "Eating breakfast" or activity == "Evening meal and rest" or activity == "Resting at home"))  # Indoors in assigned home.
+	if sheltered == 0:  # Exposed while commuting, working, or unhoused at night.
+		if environment.weather_id == WEATHER_HEAT:  # Heatwave.
+			energy_change -= delta * 0.015  # Heat drains energy.
+			hunger_change += delta * 0.012  # Heat increases thirst/hunger.
+		elif environment.weather_id == WEATHER_STORM:  # Storm exposure.
+			energy_change -= delta * 0.018  # Fighting wind/rain drains energy.
+			hunger_change += delta * 0.008  # Cold wet exposure increases appetite.
+		elif environment.weather_id == WEATHER_RAIN:  # Rain exposure.
+			energy_change -= delta * 0.009  # Wet clothing costs energy.
+			hunger_change += delta * 0.006  # Cooler weather increases hunger.
+		elif environment.weather_id == WEATHER_SNOW:  # Snow exposure.
+			energy_change -= delta * 0.014  # Cold drains energy.
+			hunger_change += delta * 0.010  # Keeping warm burns fuel.
+		elif environment.weather_id == WEATHER_CLOUDY:  # Cool cloud cover.
+			energy_change -= delta * 0.002  # Slightly less comfortable.
+		if environment.get_temperature_c() < 5.0:  # General cold exposure.
+			energy_change -= delta * 0.006  # Shivering uses energy.
+	var target_comfort: float = 92.0  # Sheltered target.
+	if sheltered == 0:  # Outdoor target depends on weather and temperature.
+		if environment.weather_id == WEATHER_STORM:  # Storm.
+			target_comfort = 24.0  # Uncomfortable.
+		elif environment.weather_id == WEATHER_SNOW:  # Snow.
+			target_comfort = 30.0  # Cold discomfort.
+		elif environment.weather_id == WEATHER_HEAT:  # Heat.
+			target_comfort = 32.0  # Overheated.
+		elif environment.weather_id == WEATHER_RAIN:  # Rain.
+			target_comfort = 42.0  # Wet and chilly.
+		elif environment.weather_id == WEATHER_CLOUDY:  # Cloudy.
+			target_comfort = 70.0  # Mild.
+		else:  # Sunny.
+			target_comfort = 82.0  # Pleasant.
+		if environment.get_temperature_c() < 5.0:  # Cold ambient.
+			target_comfort -= 10.0  # Colder.
+		elif environment.get_temperature_c() > 30.0:  # Hot ambient.
+			target_comfort -= 10.0  # Hotter.
+	person.comfort = clampf(lerpf(person.comfort, maxf(0.0, target_comfort), clampf(delta * 0.015, 0.0, 1.0)), 0.0, 100.0)  # Smooth comfort change.
+	return [energy_change, hunger_change]  # Return adjusted deltas.
+
+
+# Recomputes every resident's schedule and weather reaction without advancing time.
+func update_routines(environment: WorldSimulation) -> int:  # Used after assignments or world loads.
+	if environment == null:  # No clock.
+		return 0  # Nothing to update.
+	var changed: int = 0  # Routine change marker.
+	for item: Variant in people.values():  # Every individual has their own routine.
+		changed = maxi(changed, _update_person_routine(item as Person, environment))  # Recompute from assignments and hour.
+	return changed  # Report changed.
+
+
+# Advances routines, needs and arrival timing by real elapsed seconds.
+func advance(delta: float, environment: WorldSimulation = null) -> int:  # Optional synchronized clock/weather driver.
 	if delta <= 0.0:  # No time elapsed.
 		return 0  # No changes.
 	var changed: int = 0  # Integer one if values changed.
@@ -145,10 +294,19 @@ func advance(delta: float) -> int:  # Update population simulation without auto-
 		var person: Person = item as Person  # Typed resident.
 		var before_energy: float = person.energy  # Record previous energy.
 		var before_hunger: float = person.hunger  # Record previous hunger.
-		var drain: float = 0.03 if person.job.is_empty() else 0.042  # Working residents use a little more energy.
-		person.energy = clampf(person.energy - delta * drain, 4.0, 100.0)  # Slow real-time energy drain.
-		person.hunger = clampf(person.hunger + delta * 0.024, 0.0, 100.0)  # Slow increasing hunger.
-		if person.energy != before_energy or person.hunger != before_hunger:  # Detect meaningful need changes.
+		var before_comfort: float = person.comfort  # Record previous comfort.
+		var drain: float = 0.03 if person.job.is_empty() else 0.042  # Unassigned and working base metabolism.
+		var energy_change: float = -delta * drain  # Base energy delta.
+		var hunger_change: float = delta * 0.024  # Base hunger delta.
+		var routine_changed: int = 0  # Routine state changed marker.
+		if environment != null:  # World clock and weather are active.
+			routine_changed = _update_person_routine(person, environment)  # Automatic personalized schedule.
+			var adjusted: Array[float] = _apply_routine_weather(person, delta, environment, energy_change, hunger_change)  # Routine recovery and weather reactions.
+			energy_change = adjusted[0]  # Adjusted energy delta.
+			hunger_change = adjusted[1]  # Adjusted hunger delta.
+		person.energy = clampf(person.energy + energy_change, 4.0, 100.0)  # Apply energy change.
+		person.hunger = clampf(person.hunger + hunger_change, 0.0, 100.0)  # Apply hunger change.
+		if person.energy != before_energy or person.hunger != before_hunger or person.comfort != before_comfort or routine_changed == 1:  # Detect any meaningful change.
 			changed = 1  # Mark dirty for UI/save cadence.
 	time_until_next_arrival -= delta  # Count down to next group.
 	var arrivals: int = 0  # Bound catch-up loops after long frames.
@@ -163,6 +321,8 @@ func advance(delta: float) -> int:  # Update population simulation without auto-
 		changed = 1  # Tell caller to redraw and persist.
 	if time_until_next_arrival < 0.0:  # Huge elapsed time left leftover negative timer.
 		time_until_next_arrival = 1.0  # Resume normally without unbounded instant crowds.
+	if environment != null and changed == 1:  # New residents need a routine at current time too.
+		update_routines(environment)  # Keep every resident's schedule synchronized.
 	return changed  # Return population dirty state.
 
 

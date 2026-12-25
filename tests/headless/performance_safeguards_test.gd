@@ -71,7 +71,9 @@ func _run_all() -> void:  # Performance safeguards are runtime-only and self-adj
 	_check(int(JSON.stringify(manager.population.save_data()) == snapshot_before_wait and manager.population.people.size() == 1), "critical tier batches NPC passes without deleting people or changing stored data mid-tick")  # No data loss.
 	var expected_population: PopulationState = PopulationState.new()  # Reference simulation at normal cadence.
 	expected_population.load_data(JSON.parse_string(snapshot_before_wait) as Dictionary)  # Same exact saved NPC state.
-	expected_population.advance(1.0)  # Reference full one-second elapsed simulation.
+	var expected_environment: WorldSimulation = WorldSimulation.new()  # Same synchronized clock/weather context as manager tick.
+	expected_environment.load_data(manager.world_sim.save_data())  # Copy exact deterministic environment snapshot.
+	expected_population.advance(1.0, expected_environment)  # Reference full one-second elapsed simulation with same routines and weather.
 	var expected_resident: Person = expected_population.get_person(resident.uid)  # Expected resident values.
 	manager._process(0.25)  # Fourth quarter completes one aggregate second.
 	_check(int(manager.population.people.size() == expected_population.people.size() and resident.family_id == expected_resident.family_id and resident.job == expected_resident.job and resident.housing_id == expected_resident.housing_id and resident.skills == expected_resident.skills), "aggregate critical-tier NPC tick preserves population mechanics, families, jobs and housing")  # Mechanics preservation.
