@@ -31,6 +31,8 @@ var _person_detail_rect: Rect2 = Rect2()  # Last painted resident detail panel r
 var _person_detail_buttons: Array[Dictionary] = []  # Clickable assignment controls inside resident detail panel.
 var _tooltip_rect: Rect2 = Rect2()  # Last painted card tooltip bounds for containment verification.
 var _tooltip_content: Dictionary = {}  # Last painted tooltip content for type-specific verification.
+var _menu_press_card: Dictionary = {}  # Card pressed by left mouse awaiting release or drag threshold.
+var _menu_press_screen: Vector2 = Vector2.ZERO  # Viewport press location for card drag threshold.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
@@ -155,6 +157,27 @@ func _pointer_over_topbar() -> int:  # Avoid showing a map tooltip beneath top-b
 	return 0  # Cursor is over the map area.
 
 
+# Reports whether a viewport point belongs to HUD/environment UI rather than the map surface.
+func is_screen_over_ui(screen_pos: Vector2) -> int:  # Used to cancel drops over controls/panels.
+	var s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.30, 4.0)  # HUD scale.
+	var top: Dictionary = _top_bar_layout(s)  # Navigation and resource pills.
+	for item: Variant in top["buttons"] as Array:  # Top navigation.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(screen_pos):  # Over button.
+			return 1  # UI.
+	for item: Variant in top["pills"] as Array:  # Resource balances.
+		if ((item as Dictionary)["rect"] as Rect2).has_point(screen_pos):  # Over pill.
+			return 1  # UI.
+	if _manager != null and _manager.placement_active == 1 and (_placement_hint_layout(s)["hint"] as Rect2).has_point(screen_pos):  # Placement hint/Confirm/Cancel card.
+		return 1  # UI drop cancels.
+	var env_s: float = clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.6, 2.0)  # Matches atmosphere badge scale.
+	var badge_width: float = minf(420.0 * env_s, size.x - 48.0 * env_s)  # Badge width.
+	if badge_width >= 150.0 and Rect2(size.x - 24.0 * env_s - badge_width, 24.0 * env_s, badge_width, 76.0 * env_s).has_point(screen_pos):  # Weather/time badge.
+		return 1  # UI.
+	if menu_open == 1 and (_layout()["panel"] as Rect2).has_point(screen_pos):  # Open card drawer.
+		return 1  # UI.
+	return 0  # Map surface.
+
+
 # Opens the selected menu, closes it on repeat, or switches to a separate menu.
 func toggle_menu(menu_id: String = "buildings") -> void:  # Buildings, People, and Resources are independent menus.
 	if menu_open == 1 and active_menu == menu_id:  # Clicking or pressing the active menu again closes it.
@@ -216,12 +239,53 @@ func _search_changed() -> void:  # Search and category filtering share this sing
 	queue_redraw()  # Recompute the shared CardIndex results and repaint instantly.
 
 
+# Performs a normal card click action after release without crossing the drag threshold.
+func _activate_menu_card(card: Dictionary) -> void:  # Preserves existing card interactions.
+	if card.has("definition"):  # Individual building card.
+		selected_person_id = ""  # Close resident detail when selecting buildings.
+		var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Retrieve card building definition.
+		var chosen: int = _manager.select_building(definition.id)  # Attempt selection with unlock/afford checks.
+		if chosen == 1:  # Valid selection enters placement mode.
+			close_menu()  # Collapse menu to expose map for placement.
+		else:  # Unavailable click shows manager feedback.
+			queue_redraw()  # Refresh message.
+	elif card.has("person"):  # Real resident card opens detailed information and assignment panel.
+		selected_person_id = (card["person"] as Person).uid  # Clicking a person opens that person's details.
+		selected_entry_id = ""  # Clear static card selection.
+		queue_redraw()  # Paint detailed information panel.
+	else:  # Resource informational card.
+		selected_person_id = ""  # Close resident detail for non-person cards.
+		var menu_entry: MenuEntry = card["entry"] as MenuEntry  # Retrieve card entry definition.
+		selected_entry_id = menu_entry.id  # Highlight inspected card.
+		_manager.status_message = _entry_detail(menu_entry)  # Show relevant information for this resource.
+		queue_redraw()  # Refresh selection and feedback.
+
+
 # Handles separate menu opening, card browsing, scrolling and selection.
 func _input(event: InputEvent) -> void:  # Consume UI interactions before map placement receives them.
 	if _manager == null:  # Ignore input before configuration.
 		return  # No HUD to operate.
 	if event is InputEventMouseMotion:  # Track hover for buttons and available cards.
 		_mouse_pos = (event as InputEventMouseMotion).position  # Store viewport-space hover point.
+		if _manager.drag_active == 1:  # Active drag owns pointer and follows every movement immediately.
+			_manager.update_drag_at_screen(_mouse_pos)  # Exact cursor-synchronized ghost position.
+			get_viewport().set_input_as_handled()  # Keep drag input away from camera controls.
+			return  # Drag consumed motion.
+		if _manager.handle_drag_pointer_motion(_mouse_pos) == 1:  # Pending map card crossed threshold and lifted.
+			get_viewport().set_input_as_handled()  # Own the started map drag gesture.
+			return  # Done.
+		if not _menu_press_card.is_empty():  # Card held under pointer may become new-object drag.
+			var card_threshold: float = 10.0 * clampf(minf(size.x / 1920.0, size.y / 1080.0), 0.65, 2.0)  # Screen-scaled threshold.
+			if _mouse_pos.distance_to(_menu_press_screen) >= card_threshold:  # Clear drag intent crossed.
+				var pressed_card: Dictionary = _menu_press_card  # Preserve card payload.
+				_menu_press_card = {}  # Stop pending click processing.
+				if _manager.begin_card_drag(pressed_card) == 1:  # Placeable/affordable building or entry.
+					close_menu()  # Expose map while keeping active new-object drag.
+					_manager.update_drag_at_screen(_mouse_pos)  # Follow exact pointer immediately.
+					get_viewport().set_input_as_handled()  # Consume card-drag motion.
+				else:  # Item is inspection-only, unavailable or not a spatial card.
+					queue_redraw()  # Show manager feedback or restore hover.
+				return  # Never treat a large drag movement as hover or click.
 		var toolbar_over: int = _pointer_over_topbar()  # Only top controls need hover on closed map.
 		if menu_open == 1 or _manager.placement_active == 1 or toolbar_over == 1 or toolbar_over != _toolbar_hover_state or not _world_hover.is_empty():  # Placement buttons and open cards need live hover; skip roaming bare map otherwise.
 			_toolbar_hover_state = toolbar_over  # Remember compact-bar hover for next pointer movement.
@@ -243,7 +307,10 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		if handled_shortcut == 1:  # Navigation already processed.
 			return  # Do not treat it as Escape or pass it to map rotation.
 		if key.keycode == KEY_ESCAPE:  # Escape closes menu first, otherwise cancels placement.
-			if menu_open == 1:  # Close the overlay first.
+			if _manager.drag_active == 1 or not _manager.drag_pending_uid.is_empty():  # Cancel any drag/pending gesture first.
+				_manager.cancel_drag()  # Restore lifted source and clear preview.
+				get_viewport().set_input_as_handled()  # Consume Escape.
+			elif menu_open == 1:  # Close the overlay first.
 				close_menu()  # Dismiss card browser.
 				get_viewport().set_input_as_handled()  # Consume Escape.
 			elif _manager.placement_active == 1:  # Cancel current placement ghost.
@@ -258,6 +325,28 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	var button: InputEventMouseButton = event as InputEventMouseButton  # Typed button event.
 	var layout: Dictionary = _layout()  # Compute responsive hit rectangles from current viewport size.
 	_mouse_pos = button.position  # Keep hover aligned with the clicked point.
+	if _manager.drag_active == 1:  # Active drag handles release and cancellation globally.
+		if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed:  # Release drops or cancels.
+			_manager.finish_drag_at_screen(button.position)  # Validate exact release point and commit/cancel.
+			get_viewport().set_input_as_handled()  # Consume release.
+		elif button.button_index == MOUSE_BUTTON_RIGHT and button.pressed:  # Right-click cancellation.
+			_manager.cancel_drag()  # Restore original state and clear ghost.
+			get_viewport().set_input_as_handled()  # Consume.
+		elif button.button_index == MOUSE_BUTTON_LEFT:  # Extra left press while already held.
+			get_viewport().set_input_as_handled()  # Never treat as placement click.
+		return  # Drag owns mouse buttons.
+	if not _manager.drag_pending_uid.is_empty():  # Map card pressed but not yet lifted.
+		if (button.button_index == MOUSE_BUTTON_LEFT and not button.pressed) or (button.button_index == MOUSE_BUTTON_RIGHT and button.pressed):  # Release below threshold or cancel.
+			_manager.release_pending_drag()  # Clear pending only, no world change.
+			get_viewport().set_input_as_handled()  # Consume gesture ending.
+		return  # Other buttons do not interfere with pending press.
+	if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed and not _menu_press_card.is_empty():  # Card press released.
+		var released_card: Dictionary = _menu_press_card  # Preserve pressed card.
+		_menu_press_card = {}  # Clear gesture state first.
+		if (released_card["rect"] as Rect2).has_point(button.position):  # Still on same card => ordinary click.
+			_activate_menu_card(released_card)  # Existing click behavior unchanged.
+			get_viewport().set_input_as_handled()  # Consume release.
+		return  # Finished pending card gesture.
 	if menu_open == 1 and (button.button_index == MOUSE_BUTTON_WHEEL_UP or button.button_index == MOUSE_BUTTON_WHEEL_DOWN) and button.pressed:  # Scroll card rows.
 		scroll_row += -1 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1  # Move one card row per notch.
 		_layout()  # Clamp scroll position to available rows.
@@ -310,24 +399,8 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	for entry: Variant in cards:  # Find clicked card.
 		var card: Dictionary = entry as Dictionary  # Card layout dictionary.
 		if (card["rect"] as Rect2).has_point(button.position):  # Cursor inside this card.
-			if card.has("definition"):  # Individual building card.
-				selected_person_id = ""  # Close resident detail when selecting buildings.
-				var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Retrieve card building definition.
-				var chosen: int = _manager.select_building(definition.id)  # Attempt selection with unlock/afford checks.
-				if chosen == 1:  # Valid selection enters placement mode.
-					close_menu()  # Collapse menu to expose map for placement.
-				else:  # Unavailable click shows manager feedback.
-					queue_redraw()  # Refresh message.
-			elif card.has("person"):  # Real resident card opens detailed information and assignment panel.
-				selected_person_id = (card["person"] as Person).uid  # Clicking a person opens that person's details.
-				selected_entry_id = ""  # Clear static card selection.
-				queue_redraw()  # Paint detailed information panel.
-			else:  # Resource informational card.
-				selected_person_id = ""  # Close resident detail for non-person cards.
-				var menu_entry: MenuEntry = card["entry"] as MenuEntry  # Retrieve card entry definition.
-				selected_entry_id = menu_entry.id  # Highlight inspected card.
-				_manager.status_message = _entry_detail(menu_entry)  # Show relevant information for this resource.
-				queue_redraw()  # Refresh selection and feedback.
+			_menu_press_card = card  # Defer click until release so movement can drag instead.
+			_menu_press_screen = button.position  # Store threshold origin.
 			return  # Done.
 
 
@@ -1090,26 +1163,34 @@ func _draw_placement_hint(layout: Dictionary, s: float) -> void:  # Bottom-left 
 	var fs_title: int = maxi(11, int(round(24.0 * s)))  # Selected name font.
 	var fs_body: int = maxi(9, int(round(17.0 * s)))  # Controls and validity font.
 	var tx: float = hint_rect.position.x + 16.0 * s  # Inner text left.
-	var title_line: String = "%s  •  %d x %d cells  •  Rotation %d°" % [def.display_name, _manager.get_rotated_cells(def, _manager.rotation).x, _manager.get_rotated_cells(def, _manager.rotation).y, _manager.rotation * 90] if def != null else "%s  •  %d x %d cells  •  Card placement" % [entry.display_name, entry.grid_size.x, entry.grid_size.y]  # Active card title and footprint.
-	var controls_line: String = "Left-click map: Confirm    Right-click / Esc: Cancel    R: Rotate" if def != null else "Left-click map: Confirm    Right-click / Esc: Cancel"  # Active placement controls.
+	var dragging: int = _manager.drag_active  # Integer one while mouse-holding an object.
+	var title_line: String = "%s%s  •  %d x %d cells  •  Rotation %d°" % ["Dragging " if dragging == 1 else "", def.display_name, _manager.get_rotated_cells(def, _manager.rotation).x, _manager.get_rotated_cells(def, _manager.rotation).y, _manager.rotation * 90] if def != null else "%s%s  •  %d x %d cells  •  Card placement" % ["Dragging " if dragging == 1 else "", entry.display_name, entry.grid_size.x, entry.grid_size.y]  # Active card title and footprint.
+	var controls_line: String = "Release on map: Drop    Right-click / Esc: Cancel    R: Rotate" if dragging == 1 and def != null else "Release on map: Drop    Right-click / Esc: Cancel" if dragging == 1 else "Left-click map: Confirm    Right-click / Esc: Cancel    R: Rotate" if def != null else "Left-click map: Confirm    Right-click / Esc: Cancel"  # Active placement/drag controls.
 	var active_cost: Dictionary = def.cost if def != null else entry.cost  # Active placement resource requirement.
 	_text(Vector2(tx, hint_rect.position.y + 34.0 * s), _fit(title_line, fs_title, hint_rect.size.x - 32.0 * s), fs_title, CREAM)  # Live card/footprint line.
 	_text(Vector2(tx, hint_rect.position.y + 62.0 * s), _fit(controls_line, fs_body, hint_rect.size.x - 32.0 * s), fs_body, Color("e4d3b5"))  # Controls line.
 	var state_color: Color = GREEN if _manager.preview_valid == 1 else RED  # Green valid or red invalid.
-	var state_text: String = "VALID — ready to confirm placement" if _manager.preview_valid == 1 else "INVALID — %s" % _manager.preview_reason  # Explain validity reason.
+	var state_text: String = ("VALID — release to drop" if dragging == 1 else "VALID — ready to confirm placement") if _manager.preview_valid == 1 else "INVALID — %s" % _manager.preview_reason  # Explain validity reason.
 	_text(Vector2(tx, hint_rect.position.y + 92.0 * s), _fit(state_text, fs_body, hint_rect.size.x - 32.0 * s), fs_body, state_color)  # Validity line.
-	_text(Vector2(tx, hint_rect.position.y + 118.0 * s), "Cost: %s" % _cost_text(active_cost), maxi(8, int(round(15.0 * s))), GOLD)  # Remind cost until placement succeeds.
+	var cost_fs: int = maxi(8, int(round(15.0 * s)))  # Reminder caption.
+	var cost_line: String = "Moving existing object — no resource cost" if dragging == 1 and _manager.drag_mode.begins_with("move_") else "Cost: %s" % _cost_text(active_cost)  # Relocation is free; new cards show price.
+	_text(Vector2(tx, hint_rect.position.y + 118.0 * s), _fit(cost_line, cost_fs, hint_rect.size.x - 32.0 * s), cost_fs, GOLD)  # Show price or relocation status.
 	var confirm_rect: Rect2 = controls["confirm"] as Rect2  # Explicit confirm hit rectangle.
 	var cancel_rect: Rect2 = controls["cancel"] as Rect2  # Explicit cancel hit rectangle.
 	var button_fs: int = maxi(9, int(round(16.0 * s)))  # Action caption size.
 	var confirm_valid: int = _manager.preview_valid  # Confirm styling reflects live validity; click still revalidates.
 	var confirm_hover: int = int(confirm_rect.has_point(_mouse_pos))  # Confirm hover feedback.
 	var cancel_hover: int = int(cancel_rect.has_point(_mouse_pos))  # Cancel hover feedback.
-	var confirm_fill: Color = (Color("3d7049") if confirm_hover == 1 else Color("2f5a3a")) if confirm_valid == 1 else (Color("5a3a30") if confirm_hover == 1 else Color("3e2b25"))  # Valid green or unavailable muted action.
-	_box(confirm_rect, confirm_fill, (GREEN if confirm_valid == 1 else RED), 1.6 * s, 7.0 * s)  # Confirm action frame.
-	_text_centered(confirm_rect, _fit("CONFIRM  [LMB]", button_fs, confirm_rect.size.x - 12.0 * s), button_fs, CREAM if confirm_valid == 1 else Color("d7b4a9"))  # Confirm caption explains left-click shortcut.
-	_box(cancel_rect, Color("603d32") if cancel_hover == 1 else Color("452f27"), Color("d09179"), 1.6 * s, 7.0 * s)  # Cancel action frame.
-	_text_centered(cancel_rect, _fit("CANCEL  [RMB / ESC]", button_fs, cancel_rect.size.x - 12.0 * s), button_fs, CREAM)  # Cancel caption explains both shortcuts.
+	if dragging == 1:  # Active mouse hold uses the same footer row for drop instructions instead of click buttons.
+		var drag_bar: Rect2 = Rect2(confirm_rect.position, Vector2(hint_rect.end.x - 16.0 * s - confirm_rect.position.x, confirm_rect.size.y))  # Full-width drag guidance row.
+		_box(drag_bar, Color("3a2b21"), Color("927654"), 1.4 * s, 7.0 * s)  # Neutral brown drag instruction bar.
+		_text_centered(drag_bar, _fit("HOLD & DRAG  •  RELEASE ON VALID MAP TO DROP  •  RIGHT-CLICK / ESC TO CANCEL", button_fs, drag_bar.size.x - 16.0 * s), button_fs, CREAM)  # Clear drag release/cancel guidance.
+	else:  # Existing click placement retains explicit action buttons.
+		var confirm_fill: Color = (Color("3d7049") if confirm_hover == 1 else Color("2f5a3a")) if confirm_valid == 1 else (Color("5a3a30") if confirm_hover == 1 else Color("3e2b25"))  # Valid green or unavailable muted action.
+		_box(confirm_rect, confirm_fill, (GREEN if confirm_valid == 1 else RED), 1.6 * s, 7.0 * s)  # Confirm action frame.
+		_text_centered(confirm_rect, _fit("CONFIRM  [LMB]", button_fs, confirm_rect.size.x - 12.0 * s), button_fs, CREAM if confirm_valid == 1 else Color("d7b4a9"))  # Confirm caption explains left-click shortcut.
+		_box(cancel_rect, Color("603d32") if cancel_hover == 1 else Color("452f27"), Color("d09179"), 1.6 * s, 7.0 * s)  # Cancel action frame.
+		_text_centered(cancel_rect, _fit("CANCEL  [RMB / ESC]", button_fs, cancel_rect.size.x - 12.0 * s), button_fs, CREAM)  # Cancel caption explains both shortcuts.
 
 
 # Draws a small bottom-left feedback toast when not in placement mode.

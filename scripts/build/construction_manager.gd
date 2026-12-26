@@ -31,6 +31,13 @@ var preview_grid: Vector2i = Vector2i.ZERO  # Snapped top-left grid coordinate o
 var preview_valid: int = 0  # Integer one for green valid placement, zero for red invalid placement.
 var preview_reason: String = ""  # Human-readable invalidity reason shown in the HUD.
 var status_message: String = ""  # Latest construction feedback message.
+var drag_active: int = 0  # Integer one while a mouse drag owns the shared placement preview.
+var drag_mode: String = ""  # new_building, new_entry, move_building or move_entry.
+var drag_source_uid: String = ""  # Existing map instance being relocated; empty for menu drags.
+var drag_pending_kind: String = ""  # building or entry under a pressed map card before threshold.
+var drag_pending_uid: String = ""  # Existing instance awaiting drag threshold.
+var drag_press_screen: Vector2 = Vector2.ZERO  # Viewport point where map drag started.
+var drag_grab_offset: Vector2 = Vector2.ZERO  # World offset from footprint center to grab point.
 
 var _fields: TerrainFields = null  # Read-only reference to existing generated terrain heights.
 var _hydrology: TerrainHydrology = null  # Read-only reference to existing generated river coverage.
@@ -125,6 +132,12 @@ func attach_to_world(target_world: WorldRoot, explicit_save_path: String = "") -
 	preview_valid = 0  # Clear old validity state.
 	preview_reason = ""  # Clear old reason text.
 	status_message = ""  # Clear old feedback.
+	drag_active = 0  # Start outside drag operations.
+	drag_mode = ""  # No drag mode.
+	drag_source_uid = ""  # No existing map source grabbed.
+	drag_pending_kind = ""  # No pending map drag.
+	drag_pending_uid = ""  # No pending source id.
+	drag_grab_offset = Vector2.ZERO  # Reset pointer-to-center offset.
 	_install_runtime_nodes()  # Create the 2D world layer and responsive HUD.
 	_load_persisted_state()  # Restore bank and placed buildings through the save system.
 	_attached = 1  # Mark the system live after all nodes exist.
@@ -205,8 +218,11 @@ func _process(delta: float) -> void:  # Update every rendered frame.
 	_advance_unit_arrivals(delta)  # Units arrive randomly on their own schedule and map locations.
 	_advance_construction(delta)  # Progress all incomplete placed buildings.
 	var over_placement_controls: int = _hud.is_over_placement_control() if _hud != null else 0  # Explicit Confirm/Cancel hover must not relocate selected map preview.
-	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null and over_placement_controls == 0:  # Update active preview target only over map.
-		update_preview_at_world(camera.get_global_mouse_position())  # Follow exact pointer position every rendered game frame with zero throttling or interpolation.
+	if placement_active == 1 and (selected_definition != null or selected_entry != null) and camera != null and (drag_active == 1 or over_placement_controls == 0):  # Dragged objects follow even over UI; click placement stays stable over its buttons.
+		var pointer_world: Vector2 = camera.get_global_mouse_position()  # Exact world point under current pointer.
+		if drag_active == 1:  # Existing map objects preserve where the player grabbed them.
+			pointer_world -= drag_grab_offset  # Shift target so grabbed point remains under the pointer.
+		update_preview_at_world(pointer_world)  # Follow every rendered frame with zero throttling or interpolation.
 	_update_cursor_state()  # Select one of eight themed contextual cursors without touching input.
 
 
@@ -219,12 +235,14 @@ func _update_cursor_state() -> void:  # Context resolution runs automatically ev
 		var hover_plot: PlacedBuilding = _hud._world_hover["plot"] as PlacedBuilding  # Construction state.
 		hover_ready = str(int(hover_plot != null and hover_plot.construction_progress >= 1.0))  # Busy or ready token.
 	var economy_sig: String = "%s:%s" % [bank.level if bank != null else 0, str(bank.resources) if bank != null else ""]  # Affordability changes cursor state even with stationary mouse.
-	var signature: String = "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [_hud.menu_open, _hud.active_menu, _hud.search_query, _hud.search_category, _hud.scroll_row, _hud._mouse_pos, _hud.selected_person_id, _hud._world_hover_key, hover_ready, placement_active, preview_valid, camera._drag_state, selected_entry.id if selected_entry != null else "", economy_sig, selected_definition.id if selected_definition != null else "", selected_definition.category if selected_definition != null else ""]  # All inputs that can change pointer context.
+	var signature: String = "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [drag_active, _hud.menu_open, _hud.active_menu, _hud.search_query, _hud.search_category, _hud.scroll_row, _hud._mouse_pos, _hud.selected_person_id, _hud._world_hover_key, hover_ready, placement_active, preview_valid, camera._drag_state, selected_entry.id if selected_entry != null else "", economy_sig, selected_definition.id if selected_definition != null else "", selected_definition.category if selected_definition != null else ""]  # All inputs that can change pointer context.
 	if signature == _cursor_context_key:  # Avoid expensive menu layout resolution on unchanged frames.
 		return  # Current cursor already reflects context.
 	_cursor_context_key = signature  # Remember resolved context signature.
 	var next_state: String = GameCursor.STATE_NORMAL  # Default dagger over open map.
-	if placement_active == 1 and (selected_definition != null or selected_entry != null):  # Active building placement.
+	if drag_active == 1:  # Active mouse drag uses the grab/loot cursor.
+		next_state = GameCursor.STATE_GRAB  # Grasping armored hand communicates held object.
+	elif placement_active == 1 and (selected_definition != null or selected_entry != null):  # Active building placement.
 		if preview_valid == 0:  # Invalid terrain, overlap, bounds or funds.
 			next_state = GameCursor.STATE_BLOCKED  # Rusted chained sword.
 		elif selected_definition != null and selected_definition.id == "healer":  # Healer placement is restorative magic context.
@@ -339,11 +357,22 @@ func _random_unit_site(cells: Vector2i) -> Vector2i:  # Rejection sampling respe
 
 # Handles placement confirmation, cancellation and rotation from the world-space input bridge inside the game viewport.
 func handle_placement_input(event: InputEvent) -> void:  # Receive map input forwarded by BuildingPlacementLayer.
-	if _attached == 0 or placement_active == 0:  # Ignore world build actions outside placement mode.
+	if _attached == 0:  # Ignore input before live world attachment.
+		return  # Nothing to manipulate yet.
+	if drag_active == 0 and placement_active == 0 and event is InputEventMouseButton:  # Menu-closed map press may start repositioning an existing card.
+		var press: InputEventMouseButton = event as InputEventMouseButton  # Typed pointer press.
+		if press.pressed and press.button_index == MOUSE_BUTTON_LEFT and (_hud == null or _hud.menu_open == 0):  # Empty hand left press on map.
+			if _begin_pending_map_drag(press.position) == 1:  # Pressed directly on a placed building or entity card.
+				get_viewport().set_input_as_handled()  # Own this gesture until release or threshold failure.
+				return  # Pending drag; motion beyond threshold lifts card.
+		return  # Other map buttons keep camera/navigation behavior.
+	if placement_active == 0:  # Ignore world build actions outside placement/drag mode.
 		return  # Leave ordinary map navigation unchanged.
 	if event is InputEventMouseMotion:  # Resolve pointer movement immediately on the event, without waiting for next frame.
 		var move_event: InputEventMouseMotion = event as InputEventMouseMotion  # Typed pointer motion.
-		if camera != null and (_hud == null or _hud.is_over_placement_control() == 0):  # Keep preview frozen while pointer visits Confirm/Cancel controls.
+		if camera != null and drag_active == 1:  # Dragged object follows pointer even across UI; release over UI cancels.
+			update_drag_at_screen(move_event.position)  # Apply grab offset and exact current cursor world point.
+		elif camera != null and (_hud == null or _hud.is_over_placement_control() == 0):  # Keep preview frozen while pointer visits Confirm/Cancel controls.
 			update_preview_at_world(world_from_screen(move_event.position))  # Move shared building/entry preview to exact current cursor world point.
 		return  # Motion stays unconsumed so camera and normal pointer behavior remain untouched.
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_R:  # R rotates clockwise before placement.
@@ -352,11 +381,18 @@ func handle_placement_input(event: InputEvent) -> void:  # Receive map input for
 	elif event is InputEventMouseButton and event.pressed:  # Map clicks confirm or cancel placement.
 		var click: InputEventMouseButton = event as InputEventMouseButton  # Typed mouse button view.
 		if click.button_index == MOUSE_BUTTON_LEFT:  # Left click confirms at the clicked cursor location.
+			if drag_active == 1:  # Direct event delivery fallback for drag release.
+				finish_drag_at_screen(click.position)  # Drop, validate and clear drag transaction.
+				get_viewport().set_input_as_handled()  # Consume release.
+				return  # Finished drag branch.
 			update_preview_at_world(world_from_screen(click.position))  # Re-evaluate at the exact click location.
 			confirm_placement()  # Attempt construction and payment.
 			get_viewport().set_input_as_handled()  # Consume the placement click.
 		elif click.button_index == MOUSE_BUTTON_RIGHT:  # Right click cancels placement mode.
-			cancel_placement()  # Exit placement and remove the ghost.
+			if drag_active == 1:  # Cancel active drag and restore any lifted original object.
+				cancel_drag()  # Full drag transaction rollback.
+			else:  # Regular placement cancellation.
+				cancel_placement()  # Exit placement and remove the ghost.
 			get_viewport().set_input_as_handled()  # Consume the cancel click.
 
 
@@ -365,6 +401,216 @@ func world_from_screen(screen_position: Vector2) -> Vector2:  # Invert the activ
 	var viewport_size: Vector2 = camera.get_viewport_rect().size  # Current logical viewport size.
 	var zoom_value: float = maxf(0.001, camera.zoom.x)  # Current scalar camera magnification.
 	return camera.position + (screen_position - viewport_size * 0.5) / zoom_value  # Return the world point under the screen coordinate.
+
+
+# Converts an existing map card's center to world coordinates.
+func get_plot_world_center(plot: PlacedBuilding) -> Vector2:  # Grab offset calculation.
+	var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Footprint owner.
+	if definition == null:  # Missing definition.
+		return TerrainProfile.WORLD_CENTER  # Safe fallback.
+	var cells: Vector2i = get_rotated_cells(definition, plot.rotation)  # Oriented footprint.
+	return TerrainProfile.ISLAND_ORIGIN + (Vector2(plot.grid_x, plot.grid_y) + Vector2(cells) * 0.5) * BuildingCatalog.GRID_SIZE  # World center.
+
+
+# Converts an existing deployed entity card's center to world coordinates.
+func get_entity_world_center(entity: PlacedEntity) -> Vector2:  # Grab offset calculation.
+	var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Footprint owner.
+	if entry == null:  # Missing definition.
+		return TerrainProfile.WORLD_CENTER  # Safe fallback.
+	return TerrainProfile.ISLAND_ORIGIN + (Vector2(entity.grid_x, entity.grid_y) + Vector2(entry.grid_size) * 0.5) * BuildingCatalog.GRID_SIZE  # World center.
+
+
+# Resolves the player's pointer to a placed map card and records a pending drag press.
+func _begin_pending_map_drag(screen_pos: Vector2) -> int:  # Threshold avoids stealing ordinary clicks.
+	if camera == null:  # Not ready.
+		return 0  # No drag.
+	if _hud != null and _hud.is_screen_over_ui(screen_pos) == 1:  # Never start from HUD controls.
+		return 0  # Leave UI interaction alone.
+	var hovered: Dictionary = get_hovered_card(world_from_screen(screen_pos))  # Exact occupancy under press.
+	if hovered.has("definition") and hovered.has("plot"):  # Existing building card.
+		var plot: PlacedBuilding = hovered["plot"] as PlacedBuilding  # Real persistent record.
+		if plot == null or not placed.has(plot.uid):  # Validate live record.
+			return 0  # Nothing to grab.
+		drag_pending_kind = "building"  # Remember source type.
+		drag_pending_uid = plot.uid  # Remember record id.
+		drag_press_screen = screen_pos  # Store press location.
+		return 1  # Pending map drag armed.
+	if hovered.has("entry") and hovered.has("entity"):  # Existing deployed unit/food/resource/animal card.
+		var entity: PlacedEntity = hovered["entity"] as PlacedEntity  # Real persistent record.
+		if entity == null or not deployed.has(entity.uid):  # Validate live record.
+			return 0  # Nothing to grab.
+		drag_pending_kind = "entry"  # Remember source type.
+		drag_pending_uid = entity.uid  # Remember record id.
+		drag_press_screen = screen_pos  # Store press location.
+		return 1  # Pending map drag armed.
+	return 0  # Pressed empty terrain.
+
+
+# Clears only the pending press state without touching normal placement.
+func _clear_pending_drag() -> void:  # Gesture cancellation/release below threshold.
+	drag_pending_kind = ""  # No pending kind.
+	drag_pending_uid = ""  # No pending record.
+	drag_press_screen = Vector2.ZERO  # Clear press coordinate.
+
+
+# Clears a pending map press released before the drag threshold without consuming other state.
+func release_pending_drag() -> void:  # HUD release callback for ordinary map-card clicks.
+	_clear_pending_drag()  # Clear pending gesture only.
+
+
+# Clears all runtime drag transaction fields after success/cancel.
+func _reset_drag_state() -> void:  # Transaction cleanup.
+	drag_active = 0  # No active drag.
+	drag_mode = ""  # No mode.
+	drag_source_uid = ""  # No lifted instance.
+	drag_grab_offset = Vector2.ZERO  # No grab offset.
+	_clear_pending_drag()  # No pending press either.
+
+
+# Starts dragging an existing map card only after pointer movement passes the threshold.
+func handle_drag_pointer_motion(screen_pos: Vector2) -> int:  # Called from HUD motion before hover handling.
+	if drag_active == 1:  # Already holding an object.
+		update_drag_at_screen(screen_pos)  # Immediate exact pointer tracking.
+		return 1  # Input owned by drag.
+	if drag_pending_uid.is_empty() or camera == null:  # No pending pressed card.
+		return 0  # Normal pointer motion.
+	var threshold: float = 10.0 * clampf(camera.get_viewport_rect().size.y / 1080.0, 0.65, 2.0)  # Screen-scaled grab threshold.
+	if drag_press_screen.distance_to(screen_pos) < threshold:  # Still a possible ordinary click.
+		return 0  # Wait for clear drag intent.
+	if _start_existing_drag() == 0:  # Source became invalid/missing.
+		_clear_pending_drag()  # Clear safely.
+		return 0  # No drag started.
+	update_drag_at_screen(screen_pos)  # Follow current pointer immediately.
+	return 1  # Input now owned by active drag.
+
+
+# Lifts an existing building or entry off its cells and enters shared preview mode.
+func _start_existing_drag() -> int:  # Transactional map relocation start.
+	var press_world: Vector2 = world_from_screen(drag_press_screen)  # Exact original grab point.
+	if drag_pending_kind == "building":  # Relocate persistent building.
+		var plot: PlacedBuilding = placed.get(drag_pending_uid, null) as PlacedBuilding  # Source.
+		var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id) if plot != null else null  # Footprint.
+		if plot == null or definition == null:  # Invalid source.
+			return 0  # Fail safely.
+		drag_grab_offset = press_world - get_plot_world_center(plot)  # Preserve grabbed point under cursor.
+		for dy: int in range(get_rotated_cells(definition, plot.rotation).y):  # Release own occupied cells while lifted.
+			for dx: int in range(get_rotated_cells(definition, plot.rotation).x):  # Footprint columns.
+				var cell: Vector2i = Vector2i(plot.grid_x + dx, plot.grid_y + dy)  # Cell key.
+				if str(occupancy.get(cell, "")) == plot.uid:  # Never erase another owner.
+					occupancy.erase(cell)  # Temporarily free source footprint for relocation validation.
+		selected_definition = definition  # Reuse building preview renderer.
+		selected_entry = null  # Clear entry selection.
+		placement_kind = "building"  # Building preview path.
+		rotation = plot.rotation  # Keep authored orientation during drag.
+		preview_grid = Vector2i(plot.grid_x, plot.grid_y)  # Start at original cell.
+		drag_active = 1  # Active transaction.
+		drag_mode = "move_building"  # Existing building relocation.
+		drag_source_uid = plot.uid  # Preserve original uid.
+		placement_active = 1  # Shared preview active.
+		_clear_pending_drag()  # Pending converted to active.
+		status_message = "Dragging %s — release to drop" % definition.display_name  # Clear feedback.
+		if _hud != null:  # Suppress map tooltip while lifting.
+			_hud._world_hover = {}  # Clear stale hover.
+			_hud._world_hover_key = ""  # Clear hover identity.
+		update_preview_at_world(press_world - drag_grab_offset)  # Validate original location without self-overlap.
+		_refresh_visuals()  # Show lifted preview.
+		_cursor_context_key = ""  # Refresh grab cursor context.
+		return 1  # Started.
+	if drag_pending_kind == "entry":  # Relocate deployed entity card.
+		var entity: PlacedEntity = deployed.get(drag_pending_uid, null) as PlacedEntity  # Source.
+		var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id) if entity != null else null  # Footprint.
+		if entity == null or entry == null:  # Invalid source.
+			return 0  # Fail safely.
+		drag_grab_offset = press_world - get_entity_world_center(entity)  # Preserve grab point.
+		for dy: int in range(entry.grid_size.y):  # Release own cells while lifted.
+			for dx: int in range(entry.grid_size.x):  # Footprint columns.
+				var cell: Vector2i = Vector2i(entity.grid_x + dx, entity.grid_y + dy)  # Cell key.
+				if str(occupancy.get(cell, "")) == entity.uid:  # Never erase another owner.
+					occupancy.erase(cell)  # Temporarily free source cells.
+		selected_entry = entry  # Reuse generic entry preview renderer.
+		selected_definition = null  # Clear building selection.
+		placement_kind = "entry"  # Entry preview path.
+		rotation = 0  # Entries keep fixed orientation.
+		preview_grid = Vector2i(entity.grid_x, entity.grid_y)  # Start at original cell.
+		drag_active = 1  # Active transaction.
+		drag_mode = "move_entry"  # Existing entity relocation.
+		drag_source_uid = entity.uid  # Preserve original uid.
+		placement_active = 1  # Shared preview active.
+		_clear_pending_drag()  # Pending converted to active.
+		status_message = "Dragging %s — release to drop" % entry.display_name  # Clear feedback.
+		if _hud != null:  # Suppress tooltip while dragging.
+			_hud._world_hover = {}  # Clear stale hover.
+			_hud._world_hover_key = ""  # Clear hover identity.
+		update_preview_at_world(press_world - drag_grab_offset)  # Validate original location.
+		_refresh_visuals()  # Show lifted entry preview.
+		_cursor_context_key = ""  # Refresh grab cursor context.
+		return 1  # Started.
+	return 0  # Unknown pending kind.
+
+
+# Starts a drag transaction directly from a HUD card press plus movement.
+func begin_card_drag(card: Dictionary) -> int:  # New placements use same preview/confirm pipeline.
+	if _attached == 0:  # Not live.
+		return 0  # No drag.
+	if card.has("definition"):  # Building card.
+		var definition: BuildingDefinition = card["definition"] as BuildingDefinition  # Card definition.
+		if select_building(definition.id) == 0:  # Unavailable/unaffordable cards cannot start a transaction.
+			return 0  # Keep menu and feedback.
+		drag_active = 1  # Active new-building drag.
+		drag_mode = "new_building"  # New building transaction.
+		drag_grab_offset = Vector2.ZERO  # Preview centered directly under pointer.
+		status_message = "Dragging %s — release to drop" % definition.display_name  # Consistent drag feedback.
+		_cursor_context_key = ""  # Refresh cursor as grab.
+		return 1  # Ready for drop.
+	if card.has("entry"):  # Menu-backed generic placeable entry (future human/animal/food/resource cards).
+		var entry: MenuEntry = card["entry"] as MenuEntry  # Data-driven card.
+		if entry.placeable == 0:  # Inspection-only stock/unit cards stay unchanged.
+			return 0  # Not draggable onto map.
+		if select_entry(entry.id) == 0:  # Affordability/state checked by existing selection.
+			return 0  # Keep menu and feedback.
+		drag_active = 1  # Active new-entry drag.
+		drag_mode = "new_entry"  # New entry transaction.
+		drag_grab_offset = Vector2.ZERO  # Center preview on pointer.
+		status_message = "Dragging %s — release to drop" % entry.display_name  # Consistent drag feedback.
+		_cursor_context_key = ""  # Refresh cursor.
+		return 1  # Ready for drop.
+	return 0  # Roster/resource informational cards are not spatial map objects.
+
+
+# Moves active drag preview to a viewport point immediately.
+func update_drag_at_screen(screen_pos: Vector2) -> void:  # Shared for new cards and relocated map instances.
+	if drag_active == 0 or camera == null:  # No drag.
+		return  # Ignore.
+	var target_world: Vector2 = world_from_screen(screen_pos) - drag_grab_offset  # Preserve grab offset for map cards; zero for new cards.
+	update_preview_at_world(target_world)  # Immediate exact pointer follow through existing preview.
+
+
+# Finishes mouse release: drop valid map location or cancel cleanly with no side effects.
+func finish_drag_at_screen(screen_pos: Vector2) -> int:  # Mouse release transaction finalizer.
+	if drag_active == 0:  # Nothing being dragged.
+		return 0  # No-op.
+	if _hud != null and _hud.is_screen_over_ui(screen_pos) == 1:  # Releasing over HUD/env controls is not a world drop.
+		cancel_placement()  # Rollback lifted source and preview.
+		status_message = "Drag cancelled"  # Explain cancelled drop.
+		_refresh_hud_only()  # Show feedback.
+		return 0  # Cancelled.
+	update_drag_at_screen(screen_pos)  # Validate exact release point.
+	if preview_valid == 0:  # Invalid terrain, overlap, bounds or cost.
+		var reason: String = preview_reason  # Preserve failure reason before cancel clears fields.
+		cancel_placement()  # Remove preview and restore lifted source if any.
+		status_message = "Cannot drop: %s" % reason  # Explain invalid drop.
+		_refresh_hud_only()  # Repaint feedback.
+		return 0  # Nothing placed or moved.
+	return confirm_placement()  # Existing confirm validates again, charges new builds once, moves existing without charge.
+
+
+# Cancels an active drag or pending map press safely.
+func cancel_drag() -> void:  # Right-click and Escape path for drag gestures.
+	if drag_active == 0 and drag_pending_uid.is_empty():  # No drag transaction.
+		return  # Nothing to cancel.
+	cancel_placement()  # Restores lifted occupancy and clears preview.
+	status_message = "Drag cancelled"  # Explain cancel.
+	_refresh_hud_only()  # Update feedback.
 
 
 # Reports rotated footprint dimensions in grid cells.
@@ -433,6 +679,9 @@ func get_active_cells() -> Vector2i:  # Shared footprint lookup for preview and 
 
 # Leaves placement mode and clears the transparent preview.
 func cancel_placement() -> void:  # Right-click or Escape cancellation path.
+	if drag_active == 1:  # Relocating an existing map object must roll back its lifted cells.
+		_restore_drag_source_cells()  # Put original building/entity back exactly where it was.
+	_reset_drag_state()  # Clear active/pending drag metadata.
 	placement_active = 0  # Leave placement mode.
 	selected_definition = null  # Deselect current building.
 	selected_entry = null  # Deselect current entry card.
@@ -469,12 +718,34 @@ func update_preview_at_world(world_position: Vector2) -> void:  # Follow the cur
 	_cursor_world = world_position  # Remember target for rotation updates.
 	var cells: Vector2i = get_active_cells()  # Compute oriented building or entry footprint.
 	preview_grid = snap_to_grid(world_position, cells)  # Snap top-left cell to existing 32-unit grid.
-	var verdict: Dictionary = evaluate_entry_placement(selected_entry, preview_grid.x, preview_grid.y) if selected_entry != null else evaluate_placement(selected_definition, preview_grid.x, preview_grid.y, rotation)  # Validate active kind against site and economy.
+	var verdict: Dictionary = {}  # Validation result for active operation.
+	if drag_active == 1 and drag_mode == "move_building":  # Existing building relocation ignores original purchase cost/unlock.
+		verdict = evaluate_relocation(selected_definition, preview_grid.x, preview_grid.y, rotation)  # Physical site validation only.
+	elif drag_active == 1 and drag_mode == "move_entry":  # Existing entity relocation ignores original deployment cost.
+		verdict = evaluate_relocation_cells(selected_entry.grid_size, preview_grid.x, preview_grid.y)  # Physical footprint validation only.
+	elif selected_entry != null:  # New generic entry placement.
+		verdict = evaluate_entry_placement(selected_entry, preview_grid.x, preview_grid.y)  # Existing cost/site validation.
+	else:  # New building placement.
+		verdict = evaluate_placement(selected_definition, preview_grid.x, preview_grid.y, rotation)  # Existing unlock/cost/site validation.
 	preview_valid = int(verdict["valid"])  # Store integer one valid or zero invalid.
 	preview_reason = str(verdict["reason"])  # Store readable invalidity explanation.
 	if _layer != null:  # Keep layer access null-safe.
 		_layer.queue_redraw()  # Redraw preview and validity tint.
 	_refresh_hud_only()  # Update placement hint/status text.
+
+
+# Evaluates a relocated building using physical terrain, bounds and overlap only.
+func evaluate_relocation(definition: BuildingDefinition, grid_x: int, grid_y: int, turns: int) -> Dictionary:  # Moving existing buildings is free.
+	if definition == null:  # Missing source.
+		return {"valid": 0, "reason": "No building selected"}  # Safe rejection.
+	var reason: String = evaluate_site(definition, grid_x, grid_y, turns)  # Source cells already lifted so own footprint is allowed.
+	return {"valid": 1, "reason": ""} if reason.is_empty() else {"valid": 0, "reason": reason}  # Return validation.
+
+
+# Evaluates a relocated entry using physical terrain, bounds and overlap only.
+func evaluate_relocation_cells(cells: Vector2i, grid_x: int, grid_y: int) -> Dictionary:  # Moving existing entries is free.
+	var reason: String = evaluate_site_cells(cells, grid_x, grid_y)  # Validate target footprint.
+	return {"valid": 1, "reason": ""} if reason.is_empty() else {"valid": 0, "reason": reason}  # Return validation.
 
 
 # Evaluates unlock, affordability, bounds, occupancy and terrain for one candidate placement.
@@ -546,6 +817,10 @@ func _terrain_is_buildable(grid_x: int, grid_y: int, cells: Vector2i) -> int:  #
 
 # Confirms the current preview, deducts resources only on success and persists the placed building.
 func confirm_placement() -> int:  # Left-click build confirmation path.
+	if _attached == 1 and drag_active == 1 and (drag_mode == "move_building" or drag_mode == "move_entry"):  # Drag relocation transaction.
+		return _confirm_move_drag()  # Reposition existing record without charging or duplicating.
+	if drag_active == 1:  # New card drag shares normal creation/payment confirmation.
+		_reset_drag_state()  # Clear drag metadata before falling through to existing new-placement logic.
 	if _attached == 1 and placement_active == 1 and selected_entry != null:  # Non-building card placement path.
 		return _confirm_entry_placement()  # Place the person, food, or unit card.
 	if _attached == 0 or placement_active == 0 or selected_definition == null:  # Require active preview.
@@ -573,6 +848,53 @@ func confirm_placement() -> int:  # Left-click build confirmation path.
 		_cursor.set_cursor_state(GameCursor.STATE_NORMAL)  # Leave placement cursor mode immediately.
 	_cursor_context_key = ""  # Resolve normal contextual hover on next frame.
 	return 1  # Placement succeeded.
+
+
+# Commits one lifted building/entity at the validated preview location without respending resources.
+func _confirm_move_drag() -> int:  # Existing map object relocation confirmation.
+	var mode: String = drag_mode  # Preserve transaction mode.
+	var source_uid: String = drag_source_uid  # Preserve original persistent uid.
+	var verdict: Dictionary = evaluate_relocation(selected_definition, preview_grid.x, preview_grid.y, rotation) if mode == "move_building" else evaluate_relocation_cells(selected_entry.grid_size, preview_grid.x, preview_grid.y)  # Final physical validation.
+	if int(verdict["valid"]) == 0:  # Should only happen if state changed after invalid drop path.
+		var invalid_reason: String = str(verdict["reason"])  # Preserve reason.
+		cancel_placement()  # Restore source cells and remove preview.
+		status_message = "Cannot move: %s" % invalid_reason  # Feedback.
+		_refresh_hud_only()  # Repaint.
+		return 0  # No movement applied.
+	var display_name: String = ""  # Readable success feedback.
+	if mode == "move_building":  # Reposition building record.
+		var plot: PlacedBuilding = placed.get(source_uid, null) as PlacedBuilding  # Target source.
+		if plot == null:  # Missing source safety.
+			cancel_placement()  # Rollback.
+			return 0  # Failure.
+		plot.grid_x = preview_grid.x  # Apply validated new column.
+		plot.grid_y = preview_grid.y  # Apply validated new row.
+		plot.rotation = rotation  # Apply any rotation chosen while dragging.
+		_occupy_plot_cells(plot)  # Reserve new footprint.
+		display_name = catalog.get_by_id(plot.definition_id).display_name  # Feedback name.
+	else:  # Reposition deployed entity record.
+		var entity: PlacedEntity = deployed.get(source_uid, null) as PlacedEntity  # Target source.
+		if entity == null:  # Missing source safety.
+			cancel_placement()  # Rollback.
+			return 0  # Failure.
+		entity.grid_x = preview_grid.x  # Apply validated new column.
+		entity.grid_y = preview_grid.y  # Apply validated new row.
+		_occupy_entity_cells(entity)  # Reserve new footprint.
+		display_name = menu_catalog.get_by_id(entity.entry_id).display_name  # Feedback name.
+	_reset_drag_state()  # Transaction complete.
+	placement_active = 0  # Leave preview mode.
+	selected_definition = null  # Clear building selection.
+	selected_entry = null  # Clear entry selection.
+	placement_kind = ""  # Return idle.
+	preview_valid = 0  # Clear preview state.
+	preview_reason = ""  # Clear reason.
+	status_message = "Moved %s" % display_name  # Explain successful relocation.
+	save_state()  # Persist new world coordinates immediately.
+	_refresh_visuals()  # Redraw map at destination.
+	if _cursor != null:  # Return contextual pointer.
+		_cursor.set_cursor_state(GameCursor.STATE_NORMAL)  # Normal cursor immediately.
+	_cursor_context_key = ""  # Refresh next frame.
+	return 1  # Relocation succeeded.
 
 
 # Confirms a placeable person, food, or unit card and persists it on the independent map.
@@ -618,27 +940,51 @@ func _make_entity_uid() -> String:  # Create persistent entry instance id.
 
 # Adds one validated building record to the placed and occupancy indexes.
 func _commit_plot(plot: PlacedBuilding) -> void:  # Register a placed building and all occupied grid cells.
-	var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve footprint size.
-	var cells: Vector2i = get_rotated_cells(definition, plot.rotation)  # Oriented footprint dimensions.
 	placed[plot.uid] = plot  # Index instance for O(1) access.
-	for dy: int in range(cells.y):  # Mark every occupied row.
-		for dx: int in range(cells.x):  # Mark every occupied column.
-			occupancy[Vector2i(plot.grid_x + dx, plot.grid_y + dy)] = plot.uid  # Map cell to owning instance in O(1).
+	_occupy_plot_cells(plot)  # Mark every footprint cell for the building.
 	var numeric_suffix: int = int(plot.uid.get_slice("_", 1)) if plot.uid.begins_with("building_") else 0  # Derive numeric uid suffix.
 	_next_uid = maxi(_next_uid, numeric_suffix + 1)  # Never reuse a restored id.
 
 
+# Marks all occupied cells for one placed building using its current coordinates and rotation.
+func _occupy_plot_cells(plot: PlacedBuilding) -> void:  # Shared initial placement, restore and relocation helper.
+	var definition: BuildingDefinition = catalog.get_by_id(plot.definition_id)  # Resolve footprint size.
+	if definition == null:  # Unknown future definition safety.
+		return  # Nothing to occupy.
+	var cells: Vector2i = get_rotated_cells(definition, plot.rotation)  # Oriented footprint dimensions.
+	for dy: int in range(cells.y):  # Mark every occupied row.
+		for dx: int in range(cells.x):  # Mark every occupied column.
+			occupancy[Vector2i(plot.grid_x + dx, plot.grid_y + dy)] = plot.uid  # Map cell to owning instance in O(1).
+
+
 # Adds one placed non-building card to the deployed and occupancy indexes.
 func _commit_entity(entity: PlacedEntity) -> void:  # Register a person, food, or unit card.
+	deployed[entity.uid] = entity  # Index card for O(1) rendering.
+	_occupy_entity_cells(entity)  # Mark every footprint cell for the card.
+	var numeric_suffix: int = int(entity.uid.get_slice("_", 1)) if entity.uid.begins_with("entity_") else 0  # Derive numeric id suffix.
+	_next_entity_uid = maxi(_next_entity_uid, numeric_suffix + 1)  # Never reuse restored ids.
+
+
+# Marks all occupied cells for one deployed entry using its current coordinates.
+func _occupy_entity_cells(entity: PlacedEntity) -> void:  # Shared initial placement, restore and relocation helper.
 	var entry: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve icon, name and footprint.
 	if entry == null:  # Safety for unknown future entries.
-		return  # Nothing to register.
-	deployed[entity.uid] = entity  # Index card for O(1) rendering.
+		return  # Nothing to occupy.
 	for dy: int in range(entry.grid_size.y):  # Mark every occupied row.
 		for dx: int in range(entry.grid_size.x):  # Mark every occupied column.
 			occupancy[Vector2i(entity.grid_x + dx, entity.grid_y + dy)] = entity.uid  # Share occupancy with buildings to prevent overlap.
-	var numeric_suffix: int = int(entity.uid.get_slice("_", 1)) if entity.uid.begins_with("entity_") else 0  # Derive numeric id suffix.
-	_next_entity_uid = maxi(_next_entity_uid, numeric_suffix + 1)  # Never reuse restored ids.
+
+
+# Restores lifted source occupancy if an active drag is cancelled or dropped invalidly.
+func _restore_drag_source_cells() -> void:  # Roll back temporary relocation release.
+	if drag_mode == "move_building":  # Lifted building.
+		var plot: PlacedBuilding = placed.get(drag_source_uid, null) as PlacedBuilding  # Original record retained coordinates.
+		if plot != null:  # Still exists.
+			_occupy_plot_cells(plot)  # Restore original footprint.
+	elif drag_mode == "move_entry":  # Lifted entity.
+		var entity: PlacedEntity = deployed.get(drag_source_uid, null) as PlacedEntity  # Original record retained coordinates.
+		if entity != null:  # Still exists.
+			_occupy_entity_cells(entity)  # Restore original footprint.
 
 
 # Serializes bank and all placed buildings through the cross-platform save store.
@@ -694,6 +1040,7 @@ func reload_from_disk() -> void:  # Rebuild runtime construction state from save
 	placed.clear()  # Clear visual/runtime placement state first.
 	deployed.clear()  # Clear deployed people, food, and unit cards.
 	occupancy.clear()  # Clear occupancy index.
+	_reset_drag_state()  # Cancel any in-progress drag transaction state.
 	placement_active = 0  # Cancel any active placement.
 	selected_definition = null  # Clear selection.
 	selected_entry = null  # Clear entry selection.
@@ -731,7 +1078,7 @@ func _refresh_hud_only() -> void:  # Update UI without unnecessary world redraw.
 
 # Reports a read-only snapshot for live driving, HUD diagnostics and tests.
 func get_state_snapshot() -> Dictionary:  # Expose construction state as plain values.
-	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "world_simulation": world_sim.save_data() if world_sim != null else {}, "performance": performance.get_state() if performance != null else {}, "population_tick_interval": performance.get_population_tick_interval() if performance != null else 0.1, "animation_interval": performance.get_animation_interval() if performance != null else 0.0, "save_interval": performance.get_save_interval() if performance != null else 15.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
+	return {"attached": _attached, "placement_active": placement_active, "placement_kind": placement_kind, "drag_active": drag_active, "drag_mode": drag_mode, "drag_source_uid": drag_source_uid, "drag_pending_uid": drag_pending_uid, "selected_id": selected_definition.id if selected_definition != null else "", "selected_entry_id": selected_entry.id if selected_entry != null else "", "rotation": rotation, "preview_grid": preview_grid, "preview_valid": preview_valid, "preview_reason": preview_reason, "status_message": status_message, "resources": bank.resources.duplicate() if bank != null else {}, "level": bank.level if bank != null else 0, "placed_count": placed.size(), "under_construction_count": get_under_construction_count(), "deployed_count": deployed.size(), "occupied_cells": occupancy.size(), "population_count": population.people.size() if population != null else 0, "next_random_unit_in": unit_arrivals.time_until_next_unit if unit_arrivals != null else 0.0, "world_simulation": world_sim.save_data() if world_sim != null else {}, "performance": performance.get_state() if performance != null else {}, "population_tick_interval": performance.get_population_tick_interval() if performance != null else 0.1, "animation_interval": performance.get_animation_interval() if performance != null else 0.0, "save_interval": performance.get_save_interval() if performance != null else 15.0, "save_path": save_store.save_path if save_store != null else "", "menu_open": _hud.menu_open if _hud != null else 0}  # Return fresh diagnostic values.
 
 
 # Returns how many placed buildings are still actively under construction.
@@ -756,7 +1103,7 @@ func get_hovered_card(world_position: Vector2) -> Dictionary:  # O(1) lookup fro
 	if deployed.has(uid):  # Person, food, or unit card.
 		var entity: PlacedEntity = deployed[uid] as PlacedEntity  # Placed entry record.
 		var info: MenuEntry = menu_catalog.get_by_id(entity.entry_id)  # Resolve entry stats.
-		return {"type": "entry", "entry": info} if info != null else {}  # Return data for preview.
+		return {"type": "entry", "entry": info, "entity": entity} if info != null else {}  # Return data for hover/drag preview.
 	return {}  # Unknown owner cannot be inspected.
 
 

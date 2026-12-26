@@ -33,6 +33,8 @@ func _draw() -> void:  # Render every persistent building and the live placement
 			draw_line(origin + Vector2(0, offset), origin + Vector2(TerrainProfile.WORLD_SIZE, offset), grid_color, maxf(0.7, 1.1 / zoom_value))  # Horizontal grid line.
 	for item: Variant in _manager.placed.values():  # Draw every persistent placed building above the map.
 		var plot: PlacedBuilding = item as PlacedBuilding  # Typed view of the record.
+		if _manager.drag_active == 1 and _manager.drag_mode == "move_building" and plot.uid == _manager.drag_source_uid:  # Hide lifted original; preview represents it.
+			continue  # Avoid drawing duplicate while dragging.
 		var definition: BuildingDefinition = _manager.catalog.get_by_id(plot.definition_id)  # Resolve reusable building art and footprint data.
 		if definition == null:  # Ignore unknown future/corrupt definitions safely.
 			continue  # Leave the rest of the world renderable.
@@ -44,6 +46,8 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0, plot.construction_progress)  # Individual building card with stage art, scaffolding and progress until complete.
 	for item: Variant in _manager.deployed.values():  # Draw every persistent person, food, and unit card.
 		var entity: PlacedEntity = item as PlacedEntity  # Typed deployed card record.
+		if _manager.drag_active == 1 and _manager.drag_mode == "move_entry" and entity.uid == _manager.drag_source_uid:  # Hide lifted entity until dropped/cancelled.
+			continue  # Preview is the dragged card.
 		var entry: MenuEntry = _manager.menu_catalog.get_by_id(entity.entry_id)  # Resolve card icon, tint, name and footprint.
 		if entry == null:  # Ignore unknown future entries safely.
 			continue  # Leave other cards renderable.
@@ -60,7 +64,12 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		if preview_kind == "entry":  # Person, food, or unit card preview.
 			WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, 0.70)  # Translucent entry card ghost.
 		else:  # Building card preview.
-			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, 0.70)  # Translucent building card ghost.
+			var ghost_progress: float = 1.0  # New buildings show complete card art as placement preview.
+			if _manager.drag_active == 1 and _manager.drag_mode == "move_building":  # Relocated existing building keeps its real construction stage.
+				var source_plot: PlacedBuilding = _manager.placed.get(_manager.drag_source_uid, null) as PlacedBuilding  # Lifted record.
+				if source_plot != null:  # Preserve unfinished stage visually while moving.
+					ghost_progress = source_plot.construction_progress  # Show same stage at target.
+			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, 0.70, ghost_progress)  # Translucent building card ghost.
 		var valid_state: int = _manager.preview_valid  # Read integer placement validity.
 		var tint: Color = Color(0.25, 0.90, 0.45, 0.27) if valid_state == 1 else Color(0.95, 0.22, 0.20, 0.34)  # Green means valid and red means invalid.
 		var border: Color = Color(0.50, 1.0, 0.63, 0.96) if valid_state == 1 else Color(1.0, 0.36, 0.32, 0.98)  # Strong outline communicates validity.
