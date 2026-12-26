@@ -33,6 +33,7 @@ var _tooltip_rect: Rect2 = Rect2()  # Last painted card tooltip bounds for conta
 var _tooltip_content: Dictionary = {}  # Last painted tooltip content for type-specific verification.
 var _menu_press_card: Dictionary = {}  # Card pressed by left mouse awaiting release or drag threshold.
 var _menu_press_screen: Vector2 = Vector2.ZERO  # Viewport press location for card drag threshold.
+var _drag_source_key: String = ""  # Stable identity of the inventory card currently held as a drag source.
 
 
 # Stores the manager pointer and keeps the HUD transparent to map input when closed.
@@ -200,11 +201,41 @@ func toggle_menu(menu_id: String = "buildings") -> void:  # Buildings, People, a
 # Closes the menu without changing an active map placement.
 func close_menu() -> void:  # Collapse the card browser.
 	menu_open = 0  # Mark the panel closed.
+	_menu_press_card = {}  # Clear any pending card press with the drawer.
+	_drag_source_key = ""  # Clear selected-card drag halo with the drawer.
 	selected_person_id = ""  # Close resident detail with its menu.
 	_person_detail_buttons.clear()  # Clear old assignment hit targets.
 	_person_detail_rect = Rect2()  # Clear old detail panel bounds.
 	_toolbar_hover_state = _pointer_over_topbar()  # Retain accurate compact-bar hover after closing.
 	queue_redraw()  # Repaint HUD without panel.
+
+
+# Returns a stable identity for an inventory card so its visual highlight survives layout rebuilds.
+func _card_identity(card: Dictionary) -> String:  # Shared by pending presses and active drags.
+	if card.has("definition"):  # Building inventory card.
+		return "definition:" + (card["definition"] as BuildingDefinition).id  # Stable type/id key.
+	if card.has("entry"):  # Generic entry card shown in Search or Resources.
+		return "entry:" + (card["entry"] as MenuEntry).id  # Stable type/id key.
+	if card.has("person"):  # Resident roster card.
+		return "person:" + (card["person"] as Person).uid  # Stable individual key.
+	return ""  # Empty/unknown card.
+
+
+# Reports the card that should carry the subtle pressed/dragged highlight.
+func _highlighted_card_key() -> String:  # Pending press or active inventory drag.
+	if _manager != null and _manager.drag_active == 1 and not _drag_source_key.is_empty():  # Source card lifted into a drag.
+		return _drag_source_key  # Keep halo on original inventory card.
+	if not _menu_press_card.is_empty():  # Pressed and awaiting click or threshold.
+		return _card_identity(_menu_press_card)  # Warm pressed halo immediately.
+	return ""  # No selected drag source.
+
+
+# Paints a restrained warm halo and wash over the currently held inventory card.
+func _draw_dragged_card_highlight(rect: Rect2, s: float) -> void:  # Must be called after the card renderer so the wash stays translucent.
+	var halo: Rect2 = rect.grow(4.0 * s)  # Slight outer glow without shifting layout.
+	var pulse: float = 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.005)  # Gentle breathing highlight while held.
+	_box(halo, Color(1.0, 0.78, 0.36, 0.065 + 0.025 * pulse), Color(1.0, 0.85, 0.50, 0.68 + 0.18 * pulse), 1.6 * s, 12.0 * s)  # Warm outer border and translucent wash.
+	draw_rect(Rect2(rect.position + Vector2(7.0, 7.0) * s, Vector2(3.0, maxf(1.0, rect.size.y - 14.0 * s))), Color(1.0, 0.88, 0.55, 0.82), 1)  # Small left selection accent bar.
 
 
 # Applies clear/query editing for the single search bar before navigation shortcuts.
@@ -280,7 +311,7 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 				var pressed_card: Dictionary = _menu_press_card  # Preserve card payload.
 				_menu_press_card = {}  # Stop pending click processing.
 				if _manager.begin_card_drag(pressed_card) == 1:  # Placeable/affordable building or entry.
-					close_menu()  # Expose map while keeping active new-object drag.
+					_drag_source_key = _card_identity(pressed_card)  # Keep warm halo on source card in visible drawer.
 					_manager.update_drag_at_screen(_mouse_pos)  # Follow exact pointer immediately.
 					get_viewport().set_input_as_handled()  # Consume card-drag motion.
 				else:  # Item is inspection-only, unavailable or not a spatial card.
@@ -293,6 +324,13 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		return  # Motion is never consumed.
 	if event is InputEventKey and event.pressed and not event.echo:  # Keyboard shortcuts.
 		var key: InputEventKey = event as InputEventKey  # Typed key event.
+		if _manager.drag_active == 1 or not _manager.drag_pending_uid.is_empty():  # Drag owns input until drop or cancel.
+			if key.keycode == KEY_ESCAPE:  # Escape cancels every active/pending drag.
+				_manager.cancel_drag()  # Restore lifted source and clear preview.
+				_drag_source_key = ""  # Clear selected-card halo without closing inventory.
+				queue_redraw()  # Repaint source card in its normal state.
+				get_viewport().set_input_as_handled()  # Consume Escape.
+			return  # Do not type into search or trigger menu shortcuts mid-drag; R still reaches world layer.
 		if menu_open == 1 and active_menu == "search" and key.keycode != KEY_ESCAPE:  # Search bar owns text keys while open.
 			if _handle_search_key(key) == 1:  # Edit or consume typed character before menu shortcuts.
 				get_viewport().set_input_as_handled()  # Prevent B/P/E/C hotkeys from replacing typed letters.
@@ -327,10 +365,21 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 	_mouse_pos = button.position  # Keep hover aligned with the clicked point.
 	if _manager.drag_active == 1:  # Active drag handles release and cancellation globally.
 		if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed:  # Release drops or cancels.
-			_manager.finish_drag_at_screen(button.position)  # Validate exact release point and commit/cancel.
+			var menu_drag: int = int(not _drag_source_key.is_empty())  # Inventory-origin drag should return drawer after success.
+			var finished: int = _manager.finish_drag_at_screen(button.position)  # Validate exact release point and commit/cancel.
+			if menu_drag == 1:  # Finish selected-card visual for inventory drags.
+				_drag_source_key = ""  # Clear selected-card halo.
+				if finished == 1:  # Successful drop closes drawer to reveal the placed result.
+					close_menu()  # Clear menu and refresh HUD.
+				else:  # Invalid drop keeps inventory visible for another attempt.
+					queue_redraw()  # Remove halo and repaint feedback.
 			get_viewport().set_input_as_handled()  # Consume release.
 		elif button.button_index == MOUSE_BUTTON_RIGHT and button.pressed:  # Right-click cancellation.
+			var cancelled_menu_drag: int = int(not _drag_source_key.is_empty())  # Whether source is an inventory card.
 			_manager.cancel_drag()  # Restore original state and clear ghost.
+			if cancelled_menu_drag == 1:  # Inventory stays open on cancel.
+				_drag_source_key = ""  # Remove selected-card halo.
+				queue_redraw()  # Return card to normal styling.
 			get_viewport().set_input_as_handled()  # Consume.
 		elif button.button_index == MOUSE_BUTTON_LEFT:  # Extra left press while already held.
 			get_viewport().set_input_as_handled()  # Never treat as placement click.
@@ -346,6 +395,8 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		if (released_card["rect"] as Rect2).has_point(button.position):  # Still on same card => ordinary click.
 			_activate_menu_card(released_card)  # Existing click behavior unchanged.
 			get_viewport().set_input_as_handled()  # Consume release.
+		else:  # Released away without enough movement for drag.
+			queue_redraw()  # Clear pressed-card highlight.
 		return  # Finished pending card gesture.
 	if menu_open == 1 and (button.button_index == MOUSE_BUTTON_WHEEL_UP or button.button_index == MOUSE_BUTTON_WHEEL_DOWN) and button.pressed:  # Scroll card rows.
 		scroll_row += -1 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1  # Move one card row per notch.
@@ -401,6 +452,7 @@ func _input(event: InputEvent) -> void:  # Consume UI interactions before map pl
 		if (card["rect"] as Rect2).has_point(button.position):  # Cursor inside this card.
 			_menu_press_card = card  # Defer click until release so movement can drag instead.
 			_menu_press_screen = button.position  # Store threshold origin.
+			queue_redraw()  # Paint subtle pressed-card highlight immediately.
 			return  # Done.
 
 
@@ -561,6 +613,8 @@ func _draw() -> void:  # Custom canvas paint callback.
 	_draw_top_bar(layout, s)  # Always-visible resource bar and Buildings toggle.
 	if menu_open == 1:  # Draw card browser over the map.
 		_draw_menu(layout, s)  # Building categories and cards.
+		if _manager.drag_active == 1:  # Keep drag guidance visible even while source card inventory remains open.
+			_draw_placement_hint(layout, s)  # Valid/invalid instructions and moving/new price context.
 	elif _manager.placement_active == 1:  # Draw placement instructions.
 		_draw_placement_hint(layout, s)  # Controls and live validity.
 	elif not _manager.status_message.is_empty():  # Draw transient construction or lock message.
@@ -568,7 +622,7 @@ func _draw() -> void:  # Custom canvas paint callback.
 	if menu_open == 1:  # One menu may be open over the independent map.
 		if not selected_person_id.is_empty():  # Clicked person shows persistent detail panel.
 			_draw_person_detail(layout, s)  # Required name, age, family, skills, talent, needs and controls.
-		else:  # Hover enlargement sits above menu but outside its panel.
+		elif _manager.drag_active == 0:  # Hover enlargement sits above menu but outside its panel; suppress while dragging.
 			_draw_menu_hover_preview(layout, s)  # Show the hovered menu card with its name and stats.
 	elif _manager.placement_active == 0 and not _world_hover.is_empty():  # Show map card details while hovering placed cards.
 		_draw_world_hover_preview(s)  # Enlarged card near cursor.
@@ -784,6 +838,7 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 	if active_menu == "search":  # Unified browser draws its single search bar and category chips above cards.
 		_draw_search_controls(layout, s)  # Keep same panel/card design with shared controls.
 	var cards: Array[Dictionary] = layout["cards"] as Array[Dictionary]  # Visible card entries.
+	var held_key: String = _highlighted_card_key()  # Resolve held source once per repaint.
 	for entry: Dictionary in cards:  # Draw every visible card.
 		if entry.has("definition"):  # Building menu shows one card per building definition.
 			_draw_card(entry, s)  # One individual building card.
@@ -791,6 +846,8 @@ func _draw_menu(layout: Dictionary, s: float) -> void:  # Custom drawn card menu
 			_draw_person_card(entry, s)  # Individual person card with dynamic name, age and skills.
 		else:  # Resources menu shows individual resource tracking cards.
 			_draw_entry_card(entry, s)  # One individual information card.
+		if not held_key.is_empty() and _card_identity(entry) == held_key:  # Warm subtle highlight on pressed/held source card.
+			_draw_dragged_card_highlight(entry["rect"] as Rect2, s)  # Translucent halo and accent over the selected card.
 	if active_menu == "search" and cards.is_empty():  # Clear feedback instead of a blank drawer.
 		var empty_area: Rect2 = layout["content"] as Rect2  # Area below search controls.
 		var empty_y: float = empty_area.position.y + minf(empty_area.size.y * 0.30, 140.0 * s)  # Centered near upper card result area.

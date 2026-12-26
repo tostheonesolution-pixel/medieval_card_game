@@ -72,6 +72,13 @@ func _start_card_drag(card: Dictionary) -> Vector2:  # From menu inventory towar
 	return press_pos  # Return original press for diagnostics.
 
 
+# Opens an inventory drawer if it is not already the active visible menu.
+func _show_menu(menu_id: String) -> void:  # Supports drawer staying open through cancelled drags.
+	if _hud.menu_open == 1 and _hud.active_menu == menu_id:  # Already visible.
+		return  # Keep current drawer and cards.
+	_hud.toggle_menu(menu_id)  # Open or switch to requested catalog.
+
+
 # Starts an existing placed card relocation with real map press and motion events.
 func _start_map_drag(screen_pos: Vector2) -> void:  # Pointer must be over placed card.
 	var press: InputEventMouseButton = InputEventMouseButton.new()  # Map card press.
@@ -113,14 +120,14 @@ func _run_all() -> void:  # Full regression.
 	_manager.performance.tier = PerformanceGovernor.TIER_CRITICAL  # Prove drag has no throttled preview delay.
 	_manager.performance._evaluation_elapsed = -100.0  # Hold critical tier during synchronous test.
 	var cottage: BuildingDefinition = _manager.catalog.get_by_id("cottage")  # New drag building.
-	_hud.toggle_menu("buildings")  # Existing card inventory.
+	_show_menu("buildings")  # Existing card inventory.
 	var cottage_card: Dictionary = _building_card("cottage")  # Actual visible card.
 	var card_press: Vector2 = (cottage_card["rect"] as Rect2).get_center()  # Press point.
 	_button(card_press, 1)  # Press without moving yet.
-	_check(int(_hud.menu_open == 1 and _manager.placement_active == 0 and _manager.drag_active == 0 and not _hud._menu_press_card.is_empty()), "pressing a menu card defers its click while mouse is still; no premature placement begins")  # Press pending.
+	_check(int(_hud.menu_open == 1 and _manager.placement_active == 0 and _manager.drag_active == 0 and not _hud._menu_press_card.is_empty() and _hud._highlighted_card_key() == "definition:cottage"), "pressing a menu card defers its click while mouse is still, paints a subtle warm source highlight and begins no premature placement")  # Press pending.
 	_move(card_press + Vector2(42.0, 20.0))  # Cross card drag threshold.
 	_manager._update_cursor_state()  # Refresh contextual pointer for drag state.
-	_check(int(_manager.drag_active == 1 and _manager.drag_mode == "new_building" and _manager.placement_active == 1 and _manager.selected_definition == cottage and _hud.menu_open == 0 and _cursor.get_cursor_state() == "grab"), "dragging Timber Cottage from card inventory closes drawer and starts grab placement with preview")  # New drag active.
+	_check(int(_manager.drag_active == 1 and _manager.drag_mode == "new_building" and _manager.placement_active == 1 and _manager.selected_definition == cottage and _hud.menu_open == 1 and _hud._highlighted_card_key() == "definition:cottage" and _hud._drag_source_key == "definition:cottage" and _cursor.get_cursor_state() == "grab"), "dragging Timber Cottage keeps inventory visible with warm selected-card halo active while grab ghost preview starts")  # New drag active.
 	var site_a: Vector2i = _find_site(Vector2i(2, 2))  # Legal drop site A.
 	var drop_a: Vector2 = _site_screen(site_a, Vector2i(2, 2))  # Pointer screen target.
 	_move(drop_a)  # Move while held.
@@ -137,12 +144,12 @@ func _run_all() -> void:  # Full regression.
 	var before_build: Dictionary = _manager.bank.resources.duplicate()  # Resource snapshot.
 	_button(drop_a, 0)  # Release left mouse drops.
 	var first_plot: PlacedBuilding = _manager.placed.values()[0] as PlacedBuilding if _manager.placed.size() == 1 else null  # Result.
-	_check(int(first_plot != null and first_plot.definition_id == "cottage" and first_plot.grid_x == site_a.x and first_plot.grid_y == site_a.y and _manager.drag_active == 0 and _manager.placement_active == 0 and _manager.preview_valid == 0 and _manager.occupancy.size() == 4), "releasing on valid map terrain places a persistent building, reserves footprint and clears drag/preview state")  # Drop valid.
+	_check(int(first_plot != null and first_plot.definition_id == "cottage" and first_plot.grid_x == site_a.x and first_plot.grid_y == site_a.y and _manager.drag_active == 0 and _manager.placement_active == 0 and _manager.preview_valid == 0 and _manager.occupancy.size() == 4 and _hud.menu_open == 0 and _hud._highlighted_card_key().is_empty()), "releasing on valid map terrain places a persistent building, reserves footprint, closes drawer and clears source halo/drag/preview state")  # Drop valid.
 	_check(int(int(_manager.bank.resources["gold"]) == int(before_build["gold"]) - int(cottage.cost["gold"]) and int(_manager.bank.resources["wood"]) == int(before_build["wood"]) - int(cottage.cost["wood"]) and int(_manager.bank.resources["stone"]) == int(before_build["stone"]) - int(cottage.cost["stone"]) and int(_manager.bank.resources["food"]) == int(before_build["food"])), "drag drop charges each new building cost exactly once on successful release")  # Cost once.
 	_check(int(_cursor.get_cursor_state() == "normal"), "successful drop returns immediately to normal cursor mode")  # Cursor.
 	var first_uid: String = first_plot.uid if first_plot != null else ""  # Stable id.
 	# Escape cancels a new card drag without charging, consuming IDs or placing.
-	_hud.toggle_menu("buildings")  # Reopen inventory.
+	_show_menu("buildings")  # Reopen inventory.
 	var cancel_card: Dictionary = _building_card("farm")  # Different affordable building.
 	_start_card_drag(cancel_card)  # New drag transaction.
 	var cancel_site: Vector2i = _find_site(Vector2i(3, 2))  # Legal but must never place.
@@ -153,35 +160,36 @@ func _run_all() -> void:  # Full regression.
 	esc.keycode = KEY_ESCAPE  # Cancel key.
 	esc.pressed = 1 == 1  # Pressed.
 	_hud._input(esc)  # Actual HUD route cancels active drag.
-	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.selected_definition == null and _manager.placed.size() == 1 and _manager.occupancy.size() == 4 and str(_manager.bank.resources) == str(bank_before_escape) and _manager._next_uid == next_before_escape and _cursor.get_cursor_state() == "normal"), "Escape cancels new-card drag, removes preview and restores cursor with no object, resource charge or id consumed")  # Escape cancel new.
+	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.selected_definition == null and _manager.placed.size() == 1 and _manager.occupancy.size() == 4 and str(_manager.bank.resources) == str(bank_before_escape) and _manager._next_uid == next_before_escape and _cursor.get_cursor_state() == "normal" and _hud.menu_open == 1 and _hud._highlighted_card_key().is_empty()), "Escape cancels new-card drag, removes preview/source halo and restores cursor and inventory with no object, charge or id consumed")  # Escape cancel new.
 	# Right-click cancels a new drag.
-	_hud.toggle_menu("buildings")  # Open again.
+	_show_menu("buildings")  # Drawer already open after cancel; keep same tab.
 	_start_card_drag(_building_card("farm"))  # Start new farm drag.
 	var farm_cancel_site: Vector2i = _find_site(Vector2i(3, 2))  # Valid site.
 	_move(_site_screen(farm_cancel_site, Vector2i(3, 2)))  # Hover valid.
 	_button(_hud._mouse_pos, 1, MOUSE_BUTTON_RIGHT)  # Right click.
-	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.placed.size() == 1 and _manager.occupancy.size() == 4 and str(_manager.bank.resources) == str(bank_before_escape) and _cursor.get_cursor_state() == "normal"), "right-click cancels held new-card drag safely without spending resources or placing")  # Right cancel.
+	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.placed.size() == 1 and _manager.occupancy.size() == 4 and str(_manager.bank.resources) == str(bank_before_escape) and _cursor.get_cursor_state() == "normal" and _hud.menu_open == 1 and _hud._highlighted_card_key().is_empty()), "right-click cancels held new-card drag safely without spending resources or placing, clears halo and keeps inventory open")  # Right cancel.
 	# Invalid new building drop overlapping the cottage cancels with red invalid preview.
-	_hud.toggle_menu("buildings")  # Open inventory.
+	_show_menu("buildings")  # Keep/open inventory.
 	_start_card_drag(_building_card("farm"))  # New farm drag.
 	var occupied_screen: Vector2 = _site_screen(site_a, Vector2i(2, 2))  # Over existing cottage.
 	_move(occupied_screen)  # Invalid overlap.
 	_check(int(_manager.preview_valid == 0 and not _manager.preview_reason.is_empty() and _manager.drag_active == 1), "overlapping building preview highlights invalid with a concrete reason while pointer remains held")  # Invalid preview.
 	_button(occupied_screen, 0)  # Release on invalid target.
-	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.preview_valid == 0 and _manager.placed.size() == 1 and _manager._next_uid == next_before_escape and str(_manager.bank.resources) == str(bank_before_escape) and _manager.status_message.begins_with("Cannot drop:" ) and _cursor.get_cursor_state() == "normal"), "releasing new building on invalid overlap cancels cleanly with no placement, spending, or id consumption")  # Invalid drop new.
+	_check(int(_manager.drag_active == 0 and _manager.placement_active == 0 and _manager.preview_valid == 0 and _manager.placed.size() == 1 and _manager._next_uid == next_before_escape and str(_manager.bank.resources) == str(bank_before_escape) and _manager.status_message.begins_with("Cannot drop:" ) and _cursor.get_cursor_state() == "normal" and _hud.menu_open == 1 and _hud._highlighted_card_key().is_empty()), "releasing new building on invalid overlap cancels cleanly, clears halo and keeps inventory for retry with no placement, spending or id consumption")  # Invalid drop new.
 	# Register temporary placeable cards for humans, animals, food and resources in shared inventory/search.
 	var generic_specs: Array[Dictionary] = [{"id": "drag_human", "menu": "people", "name": "Drag Human", "icon": "farmer", "category": CardCategory.PEOPLE}, {"id": "drag_animal", "menu": "animals", "name": "Drag Animal", "icon": "grain", "category": CardCategory.ANIMALS}, {"id": "drag_food", "menu": "food", "name": "Drag Food", "icon": "bread", "category": CardCategory.FOOD}, {"id": "drag_resource", "menu": "resources", "name": "Drag Resource", "icon": "gold", "category": CardCategory.RESOURCES}]  # Every requested generic object type.
 	var generic_bank: String = str(_manager.bank.resources)  # No generic card charges.
 	var generic_created: Array[Dictionary] = []  # Created entity records/specs for move checks.
 	for spec: Dictionary in generic_specs:  # Each generic type uses same drag/drop pipeline.
 		_manager.menu_catalog._add(str(spec["id"]), str(spec["menu"]), str(spec["name"]), "Temporary drag-drop regression placeable.", str(spec["icon"]), Color("c7a35a"), "Place", "", "", "Drag test", "Temporary drag-drop card.", 1, {})  # Runtime inventory card.
-		_hud.toggle_menu("search")  # Unified card browser shows all categories.
+		_show_menu("search")  # Unified card browser shows all categories.
 		_hud.search_query = str(spec["name"])  # Unique name.
 		_hud.search_category = str(spec["category"])  # Category filter.
 		_hud.scroll_row = 0  # First result.
 		var result_cards: Array = _hud._layout()["cards"] as Array  # Visible result card.
 		_check(int(result_cards.size() == 1 and (result_cards[0] as Dictionary).has("entry")), "existing search/inventory exposes placeable %s card for dragging" % str(spec["category"]))  # Inventory integration.
 		_start_card_drag(result_cards[0] as Dictionary)  # Drag from card search.
+		_check(int(_hud.menu_open == 1 and _hud._highlighted_card_key() == "entry:" + str(spec["id"]) and _manager.drag_active == 1), "%s inventory source stays visible with a subtle warm halo while its map ghost is dragged" % str(spec["category"]))  # Generic source visual.
 		var site: Vector2i = _find_site(Vector2i(2, 2))  # Legal unique site.
 		var target_screen: Vector2 = _site_screen(site, Vector2i(2, 2))  # Pointer target.
 		_move(target_screen)  # Follow pointer immediately.
@@ -189,7 +197,7 @@ func _run_all() -> void:  # Full regression.
 		var before_count: int = _manager.deployed.size()  # Count before drop.
 		_button(target_screen, 0)  # Drop valid.
 		var newest: PlacedEntity = _manager.deployed.values()[_manager.deployed.size() - 1] as PlacedEntity if _manager.deployed.size() == before_count + 1 else null  # Result.
-		_check(int(immediate_world_ok == 1 and newest != null and newest.entry_id == str(spec["id"]) and newest.category == str(spec["menu"]) and newest.grid_x == site.x and newest.grid_y == site.y and _manager.drag_active == 0 and _manager.placement_active == 0), "%s card tracks pointer and drops into a permanent placed map card through shared entry pipeline" % str(spec["category"]))  # Dropped generic.
+		_check(int(immediate_world_ok == 1 and newest != null and newest.entry_id == str(spec["id"]) and newest.category == str(spec["menu"]) and newest.grid_x == site.x and newest.grid_y == site.y and _manager.drag_active == 0 and _manager.placement_active == 0 and _hud.menu_open == 0 and _hud._highlighted_card_key().is_empty()), "%s card tracks pointer, keeps selected-card highlight while held and drops into a permanent placed card through shared entry pipeline" % str(spec["category"]))  # Dropped generic.
 		if newest != null:  # Preserve for relocation checks.
 			generic_created.append({"entity": newest, "spec": spec, "original": site})  # Keep record.
 	_check(int(str(_manager.bank.resources) == generic_bank and _manager.placed.size() == 1 and _manager.deployed.size() == 4 and _manager.occupancy.size() == 4 + 16), "dragging and dropping humans, animals, food and resources integrates with inventory without double-charging buildings or charging temporary entry cards")  # Counts/resources.

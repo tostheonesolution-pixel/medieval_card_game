@@ -61,21 +61,46 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		var cells: Vector2i = _manager.get_active_cells()  # Oriented active footprint in grid cells.
 		var footprint: Vector2 = Vector2(cells) * grid  # World footprint of the selected card.
 		var preview_center: Vector2 = origin + (Vector2(_manager.preview_grid) + Vector2(cells) * 0.5) * grid  # Snapped footprint center in world space.
+		var dragging: int = _manager.drag_active  # Integer one while held by mouse.
+		var ghost_opacity: float = 0.56 if dragging == 1 else 0.70  # Drag ghost is noticeably translucent; click previews remain slightly clearer.
 		if preview_kind == "entry":  # Person, food, or unit card preview.
-			WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, 0.70)  # Translucent entry card ghost.
+			WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, ghost_opacity)  # Translucent human/animal/food/resource card ghost.
 		else:  # Building card preview.
 			var ghost_progress: float = 1.0  # New buildings show complete card art as placement preview.
 			if _manager.drag_active == 1 and _manager.drag_mode == "move_building":  # Relocated existing building keeps its real construction stage.
 				var source_plot: PlacedBuilding = _manager.placed.get(_manager.drag_source_uid, null) as PlacedBuilding  # Lifted record.
 				if source_plot != null:  # Preserve unfinished stage visually while moving.
 					ghost_progress = source_plot.construction_progress  # Show same stage at target.
-			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, 0.70, ghost_progress)  # Translucent building card ghost.
+			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, ghost_opacity, ghost_progress)  # Translucent building card ghost.
 		var valid_state: int = _manager.preview_valid  # Read integer placement validity.
-		var tint: Color = Color(0.25, 0.90, 0.45, 0.27) if valid_state == 1 else Color(0.95, 0.22, 0.20, 0.34)  # Green means valid and red means invalid.
-		var border: Color = Color(0.50, 1.0, 0.63, 0.96) if valid_state == 1 else Color(1.0, 0.36, 0.32, 0.98)  # Strong outline communicates validity.
+		var pulse: float = 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.0045) if dragging == 1 else 0.4  # Gentle smooth breathing while held.
+		var glow_rgb: Color = Color(0.20, 0.92, 0.46) if valid_state == 1 else Color(1.0, 0.20, 0.16)  # Green valid / red invalid hue.
+		var tint: Color = Color(glow_rgb.r, glow_rgb.g, glow_rgb.b, 0.22) if valid_state == 1 else Color(glow_rgb.r, glow_rgb.g, glow_rgb.b, 0.25)  # Translucent status wash lets ghost art remain readable.
+		var border: Color = Color(0.50, 1.0, 0.64, 1.0) if valid_state == 1 else Color(1.0, 0.37, 0.32, 1.0)  # Bright crisp footprint outline.
 		var preview_rect: Rect2 = Rect2(preview_center - footprint * 0.5, footprint)  # World rectangle covered by the rotated footprint.
+		var halo_outer: float = (7.0 + 1.8 * pulse) / zoom_value  # World-space outer glow screen-constant width.
+		var halo_inner: float = 3.4 / zoom_value  # Closer concentrated glow hugging footprint.
+		var border_width: float = 2.6 / zoom_value  # Crisp two-and-a-half-pixel screen outline at every zoom.
+		draw_rect(preview_rect.grow(halo_outer), Color(glow_rgb.r, glow_rgb.g, glow_rgb.b, 0.055 + 0.035 * pulse), 1)  # Wide soft outer validity aura.
+		draw_rect(preview_rect.grow(halo_inner), Color(glow_rgb.r, glow_rgb.g, glow_rgb.b, 0.11 + 0.05 * pulse), 1)  # Inner halo glow.
 		draw_rect(preview_rect, tint, 1)  # Overlay transparent green or red validity tint.
-		draw_rect(preview_rect, border, 0, maxf(1.6, 3.2 / zoom_value))  # Draw crisp footprint border.
-		for corner_index: int in range(4):  # Mark snapped corners with small anchor squares.
+		draw_rect(preview_rect, border, 0, border_width)  # Bright footprint border.
+		draw_rect(preview_rect.grow(1.4 / zoom_value), Color(border.r, border.g, border.b, 0.28), 0, maxf(0.8, 1.1 / zoom_value))  # Soft secondary rim.
+		var bracket: float = 13.0 / zoom_value  # Screen-constant corner bracket arm length.
+		for corner_index: int in range(4):  # Mark all four snapped corners with clean L brackets.
 			var corner: Vector2 = preview_rect.position + Vector2(float(corner_index % 2) * footprint.x, float(corner_index / 2) * footprint.y)  # Compute each corner in world space.
-			draw_rect(Rect2(corner - Vector2.ONE * 4.0 / zoom_value, Vector2.ONE * 8.0 / zoom_value), border, 1)  # Small clear snap handle.
+			var direction_x: float = 1.0 if corner_index % 2 == 0 else -1.0  # Bracket extends inward horizontally.
+			var direction_y: float = 1.0 if corner_index < 2 else -1.0  # Bracket extends inward vertically.
+			draw_line(corner, corner + Vector2(direction_x * bracket, 0.0), border, border_width)  # Horizontal bracket arm.
+			draw_line(corner, corner + Vector2(0.0, direction_y * bracket), border, border_width)  # Vertical bracket arm.
+		var marker_radius: float = minf(10.0 / zoom_value, minf(footprint.x, footprint.y) * 0.16)  # Clear validity emblem bounded by footprint size.
+		if dragging == 1 and marker_radius >= 1.5 / zoom_value:  # Draw larger emblem on drag ghosts at usable zoom.
+			var marker_center: Vector2 = preview_rect.position + Vector2(1.0, 1.0) * marker_radius * 1.9  # Inset corner emblem without hiding building art.
+			var marker_width: float = maxf(1.4, 2.1 / zoom_value)  # Screen-readable check/cross stroke.
+			draw_circle(marker_center, marker_radius, Color(0.045, 0.05, 0.045, 0.88))  # Dark medallion backing.
+			draw_arc(marker_center, marker_radius, 0.0, TAU, 24, border, marker_width, 1)  # Colored status ring.
+			if valid_state == 1:  # Green check emblem.
+				draw_polyline(PackedVector2Array([marker_center + Vector2(-0.43, 0.02) * marker_radius, marker_center + Vector2(-0.12, 0.34) * marker_radius, marker_center + Vector2(0.48, -0.34) * marker_radius]), border, marker_width, 1)  # Crisp valid check.
+			else:  # Red cross emblem.
+				draw_line(marker_center + Vector2(-0.34, -0.34) * marker_radius, marker_center + Vector2(0.34, 0.34) * marker_radius, border, marker_width, 1)  # Cross stroke one.
+				draw_line(marker_center + Vector2(0.34, -0.34) * marker_radius, marker_center + Vector2(-0.34, 0.34) * marker_radius, border, marker_width, 1)  # Cross stroke two.
