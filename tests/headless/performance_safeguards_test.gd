@@ -25,18 +25,18 @@ func _run_all() -> void:  # Performance safeguards are runtime-only and self-adj
 	_check(int(governor.tier == PerformanceGovernor.TIER_NORMAL), "healthy frames and low workload keep full quality without intervention")  # No unnecessary throttling.
 	for sample: int in range(12):  # Sustained FPS pressure.
 		governor.update(1.0, 20.0, 0, 0, 0)  # Low observed FPS.
-	_check(int(governor.tier == PerformanceGovernor.TIER_CRITICAL and governor.get_population_tick_interval() > 0.5 and governor.get_animation_interval() >= 0.10 and governor.get_population_ui_interval() > 3.5 and governor.get_save_interval() > 40.0), "sustained low FPS automatically activates stronger NPC, repaint, animation and disk safeguards")  # FPS tier.
+	_check(int(governor.tier == PerformanceGovernor.TIER_CRITICAL and governor.get_population_tick_interval() > 0.5 and is_zero_approx(governor.get_animation_interval()) and governor.get_population_ui_interval() > 3.5 and governor.get_save_interval() > 40.0), "sustained low FPS automatically activates stronger NPC, repaint and disk safeguards while keeping visible animation frame-synchronized")  # FPS tier.
 	for recovery: int in range(24):  # Restore healthy frame rate.
 		governor.update(1.0, 60.0, 0, 0, 0)  # Healthy sample.
 	_check(int(governor.tier == PerformanceGovernor.TIER_NORMAL), "sustained recovered FPS dynamically restores full quality without restart")  # Hysteresis recovery.
 	var load_governor: PerformanceGovernor = PerformanceGovernor.new()  # Workload-driven policy.
 	load_governor.update(1.0, 60.0, PerformanceGovernor.POPULATION_CRITICAL + 50, 0, 0)  # Huge but preserved NPC roster.
-	_check(int(load_governor.tier == PerformanceGovernor.TIER_CRITICAL and is_equal_approx(load_governor.smoothed_fps, 60.0)), "large resident workload immediately throttles work even when FPS is healthy")  # Load tier.
+	_check(int(load_governor.tier == PerformanceGovernor.TIER_NORMAL and is_equal_approx(load_governor.smoothed_fps, 60.0) and load_governor.reason == "high workload, full speed"), "large preserved resident workload never throttles visuals when measured FPS is healthy")  # Healthy load.
 	var focused_governor: PerformanceGovernor = PerformanceGovernor.new()  # Background focus policy.
 	focused_governor.window_focused = 0  # Simulate unfocused window.
 	focused_governor.update(1.0, 60.0, 0, 0, 0)  # First focused-out evaluation.
 	focused_governor.update(1.0, 60.0, 0, 0, 0)  # Reach stronger background tier.
-	_check(int(focused_governor.tier >= PerformanceGovernor.TIER_SAVER and focused_governor.get_animation_interval() >= 1.0 / 15.0), "unfocused or background game automatically lowers redraw cadence")  # Focus tier.
+	_check(int(focused_governor.tier >= PerformanceGovernor.TIER_SAVER and is_zero_approx(focused_governor.get_animation_interval()) and focused_governor.get_save_interval() >= 40.0), "unfocused background work lowers simulation/save cadence without chopping visible animation")  # Focus tier.
 	focused_governor.window_focused = 1  # Return to game.
 	for focused_recovery: int in range(16):  # Allow healthy hysteresis recovery.
 		focused_governor.update(1.0, 60.0, 0, 0, 0)  # Foreground healthy sample.
@@ -79,7 +79,7 @@ func _run_all() -> void:  # Performance safeguards are runtime-only and self-adj
 	_check(int(manager.population.people.size() == expected_population.people.size() and resident.family_id == expected_resident.family_id and resident.job == expected_resident.job and resident.housing_id == expected_resident.housing_id and resident.skills == expected_resident.skills), "aggregate critical-tier NPC tick preserves population mechanics, families, jobs and housing")  # Mechanics preservation.
 	_check(int(absf(resident.energy - expected_resident.energy) < 0.0001 and absf(resident.hunger - expected_resident.hunger) < 0.0001), "aggregate NPC simulation produces the same energy and hunger result as full-quality elapsed time")  # Exact progression.
 	var snapshot: Dictionary = manager.get_state_snapshot()  # Runtime diagnostics.
-	_check(int((snapshot.get("performance", {}) as Dictionary).get("tier", -1) == PerformanceGovernor.TIER_CRITICAL and is_equal_approx(float(snapshot.get("population_tick_interval", 0.0)), 1.0) and is_equal_approx(float(snapshot.get("animation_interval", 0.0)), 0.10)), "live manager exposes automatic tier, simulation cadence and animation cadence for diagnostics")  # Observability.
+	_check(int((snapshot.get("performance", {}) as Dictionary).get("tier", -1) == PerformanceGovernor.TIER_CRITICAL and is_equal_approx(float(snapshot.get("population_tick_interval", 0.0)), 1.0) and is_zero_approx(float(snapshot.get("animation_interval", 0.0)))), "live manager exposes automatic tier, simulation cadence and frame-synchronized animation cadence for diagnostics")  # Observability.
 	_check(int(not manager.performance.get_state().has("people") and manager.population.people.has(resident.uid)), "governor keeps no gameplay payload and therefore cannot discard NPC progress")  # Runtime-only.
 	manager._clear_runtime_nodes()  # Remove HUD/layer.
 	manager.queue_free()  # Release controller.

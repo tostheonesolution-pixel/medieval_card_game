@@ -5,7 +5,7 @@ const TIER_NORMAL: int = 0  # Full-quality cadence for normal load and healthy f
 const TIER_BALANCED: int = 1  # Light throttling under moderate population, card or FPS pressure.
 const TIER_SAVER: int = 2  # Reduced repaint/simulation cadence under substantial load.
 const TIER_CRITICAL: int = 3  # Emergency throttling while preserving every resident, card and mechanic.
-const EVALUATION_INTERVAL: float = 1.0  # Seconds between automatic load/FPS evaluations.
+const EVALUATION_INTERVAL: float = 0.5  # Seconds between automatic measured-performance evaluations.
 const RECOVERY_EVALUATIONS: int = 4  # Consecutive healthy evaluations before easing one tier back.
 const POPULATION_BALANCED: int = 120  # Soft resident count that begins adaptive NPC scheduling.
 const POPULATION_SAVER: int = 240  # Higher resident load; no people are removed.
@@ -44,21 +44,15 @@ func update(delta: float, observed_fps: float, population_count: int, card_count
 	_evaluation_elapsed = 0.0  # Reset evaluation window.
 	if observed_fps > 0.0:  # Ignore uninitialized zero FPS readings.
 		smoothed_fps = lerpf(smoothed_fps, observed_fps, 0.35)  # Smooth frame-rate spikes.
-	var load_tier: int = TIER_NORMAL  # Workload-derived tier.
-	if population_count >= POPULATION_CRITICAL or card_count >= CARDS_CRITICAL or construction_count >= CONSTRUCTION_CRITICAL:  # Emergency thresholds.
-		load_tier = TIER_CRITICAL  # Highest workload tier.
-	elif population_count >= POPULATION_SAVER or card_count >= CARDS_SAVER or construction_count >= CONSTRUCTION_SAVER:  # Heavy workload.
-		load_tier = TIER_SAVER  # Strong throttle.
-	elif population_count >= POPULATION_BALANCED or card_count >= CARDS_BALANCED or construction_count >= CONSTRUCTION_BALANCED:  # Moderate workload.
-		load_tier = TIER_BALANCED  # Light throttle.
+	var heavy_workload: int = int(population_count >= POPULATION_BALANCED or card_count >= CARDS_BALANCED or construction_count >= CONSTRUCTION_BALANCED)  # Advisory workload marker only; counts never throttle a game that is actually fast.
 	var fps_tier: int = TIER_NORMAL  # Frame-rate-derived tier.
-	if smoothed_fps < 24.0:  # Severe frame-rate drop.
-		fps_tier = TIER_CRITICAL  # Drop animation/simulation cadence strongly.
-	elif smoothed_fps < 38.0:  # Low frame rate.
+	if smoothed_fps < 30.0:  # Severe measured frame-rate drop.
+		fps_tier = TIER_CRITICAL  # Batch simulation/UI work while visible animation remains frame-synced.
+	elif smoothed_fps < 45.0:  # Low measured frame rate.
 		fps_tier = TIER_SAVER  # Strong repaint reduction.
-	elif smoothed_fps < 52.0:  # Mild frame-rate pressure.
+	elif smoothed_fps < 58.0:  # Mild measured frame-rate pressure.
 		fps_tier = TIER_BALANCED  # Light reductions first.
-	var demand: int = maxi(load_tier, fps_tier)  # Follow the stronger of measured FPS and workload pressure.
+	var demand: int = fps_tier  # Real measured frame rate is authoritative; large preserved populations alone never lower visual quality.
 	if window_focused == 0:  # Background or unfocused game should use fewer CPU/GPU cycles.
 		demand = maxi(demand, TIER_SAVER)  # Throttle repaint/animation cadence while hidden.
 	if demand >= TIER_CRITICAL:  # Emergency pressure reacts immediately.
@@ -74,10 +68,12 @@ func update(delta: float, observed_fps: float, population_count: int, card_count
 			_recovery_streak = 0  # Restart recovery count.
 	else:  # Steady pressure.
 		_recovery_streak = 0  # No change needed.
-	if fps_tier >= load_tier and fps_tier > TIER_NORMAL:  # Frame rate is primary pressure.
+	if fps_tier > TIER_NORMAL:  # Measured frame rate is primary pressure.
 		reason = "low fps"  # Diagnostic reason.
-	elif load_tier > TIER_NORMAL:  # Workload is primary pressure.
-		reason = "high workload"  # Diagnostic reason.
+	elif window_focused == 0:  # Background/unfocused cadence.
+		reason = "unfocused window"  # Diagnostic reason.
+	elif heavy_workload == 1:  # Large but healthy workload.
+		reason = "high workload, full speed"  # Diagnostic reason; no unnecessary visual throttling.
 	else:  # Healthy or recovering.
 		reason = "normal load"  # Default reason.
 	return tier  # Return current runtime tier.
@@ -116,15 +112,9 @@ func get_save_interval() -> float:  # Important events still save immediately.
 	return 15.0  # Normal background cadence.
 
 
-# Returns minimum seconds between construction animation redraws; zero draws every frame.
-func get_animation_interval() -> float:  # Construction math still advances every frame.
-	if tier == TIER_CRITICAL:  # Emergency.
-		return 0.10  # Maximum ten animation repaints per second.
-	if tier == TIER_SAVER:  # Heavy.
-		return 1.0 / 15.0  # Fifteen animation repaints per second.
-	if tier == TIER_BALANCED:  # Moderate.
-		return 1.0 / 30.0  # Thirty animation repaints per second.
-	return 0.0  # Full frame-synced animation redraw at normal quality.
+# Keeps visible weather, construction and placement animation frame-synchronized even under slow hardware.
+func get_animation_interval() -> float:  # Throttling visible motion is never a smoothness safeguard.
+	return 0.0  # Draw visible animation every rendered frame at every tier.
 
 
 # Exposes runtime quality measurements for HUD diagnostics and verification.

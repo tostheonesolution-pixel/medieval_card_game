@@ -2,11 +2,18 @@ extends Node2D  # Purely 2D world-space layer for placed buildings, snap grid an
 class_name BuildingPlacementLayer  # Global class name for the construction world renderer.
 
 var _manager: ConstructionManager = null  # Owning construction system providing state and catalog data.
+var _sprite_cache: WorldCardSpriteCache = null  # Runtime texture cache for repeated completed cards.
 
 
 # Connects this renderer to the construction manager without taking ownership of gameplay logic.
 func configure(manager: ConstructionManager) -> void:  # Attach the state owner before drawing.
 	_manager = manager  # Keep the manager pointer for redraws.
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR  # Smoothly filter supersampled cached card textures.
+	if _sprite_cache == null:  # Install cache once per renderer.
+		_sprite_cache = WorldCardSpriteCache.new()  # Runtime-only helper child.
+		_sprite_cache.name = "CardSpriteCache"  # Stable name for diagnostics.
+		add_child(_sprite_cache)  # Keep viewport textures alive for cache lifetime.
+		_sprite_cache.configure(self)  # Bind redraw callback.
 	queue_redraw()  # Request the initial building rendering.
 
 
@@ -43,7 +50,9 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		var building_extent: Vector2 = Vector2(placed_cells) * grid  # World footprint for off-screen culling.
 		if not view_rect.intersects(Rect2(center - building_extent * 0.5, building_extent)):  # Off-screen buildings consume neither draw calls nor temporary art objects.
 			continue  # Data remains intact and draws immediately when panned into view.
-		WorldEntityArt.draw_building_card(self, center, Vector2(placed_cells) * grid, definition, plot.rotation, 1.0, plot.construction_progress)  # Individual building card with stage art, scaffolding and progress until complete.
+		var building_footprint: Vector2 = Vector2(placed_cells) * grid  # Oriented world footprint.
+		if _sprite_cache == null or _sprite_cache.draw_building(self, center, building_footprint, definition, plot.rotation, 1.0, plot.construction_progress) == 0:  # One cached quad for completed buildings; live procedural art while under construction.
+			WorldEntityArt.draw_building_card(self, center, building_footprint, definition, plot.rotation, 1.0, plot.construction_progress)  # Procedural fallback or active construction stage.
 	for item: Variant in _manager.deployed.values():  # Draw every persistent person, food, and unit card.
 		var entity: PlacedEntity = item as PlacedEntity  # Typed deployed card record.
 		if _manager.drag_active == 1 and _manager.drag_mode == "move_entry" and entity.uid == _manager.drag_source_uid:  # Hide lifted entity until dropped/cancelled.
@@ -55,7 +64,9 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		var entity_extent: Vector2 = Vector2(entry.grid_size) * grid  # World footprint for off-screen culling.
 		if not view_rect.intersects(Rect2(entity_center - entity_extent * 0.5, entity_extent)):  # Off-screen units/entities remain saved and culled without drawing.
 			continue  # Panning back redraws them from complete in-memory data.
-		WorldEntityArt.draw_entry_card(self, entity_center, Vector2(entry.grid_size) * grid, entry, 1.0)  # Individual people, food, or unit card on map.
+		var entry_footprint: Vector2 = Vector2(entry.grid_size) * grid  # Native entry card footprint.
+		if _sprite_cache == null or _sprite_cache.draw_entry(self, entity_center, entry_footprint, entry, 1.0) == 0:  # Reuse baked card texture; one draw call per repeated unit.
+			WorldEntityArt.draw_entry_card(self, entity_center, entry_footprint, entry, 1.0)  # Procedural fallback until first bake completes.
 	if _manager.placement_active == 1 and (_manager.selected_definition != null or _manager.selected_entry != null):  # Draw the mouse-attached card ghost.
 		var preview_kind: String = _manager.placement_kind  # Active building or entry placement path.
 		var cells: Vector2i = _manager.get_active_cells()  # Oriented active footprint in grid cells.
@@ -64,14 +75,16 @@ func _draw() -> void:  # Render every persistent building and the live placement
 		var dragging: int = _manager.drag_active  # Integer one while held by mouse.
 		var ghost_opacity: float = 0.56 if dragging == 1 else 0.70  # Drag ghost is noticeably translucent; click previews remain slightly clearer.
 		if preview_kind == "entry":  # Person, food, or unit card preview.
-			WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, ghost_opacity)  # Translucent human/animal/food/resource card ghost.
+			if _sprite_cache == null or _sprite_cache.draw_entry(self, preview_center, footprint, _manager.selected_entry, ghost_opacity) == 0:  # Cached texture modulated with translucent ghost alpha.
+				WorldEntityArt.draw_entry_card(self, preview_center, footprint, _manager.selected_entry, ghost_opacity)  # Procedural human/animal/food/resource ghost.
 		else:  # Building card preview.
 			var ghost_progress: float = 1.0  # New buildings show complete card art as placement preview.
 			if _manager.drag_active == 1 and _manager.drag_mode == "move_building":  # Relocated existing building keeps its real construction stage.
 				var source_plot: PlacedBuilding = _manager.placed.get(_manager.drag_source_uid, null) as PlacedBuilding  # Lifted record.
 				if source_plot != null:  # Preserve unfinished stage visually while moving.
 					ghost_progress = source_plot.construction_progress  # Show same stage at target.
-			WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, ghost_opacity, ghost_progress)  # Translucent building card ghost.
+			if _sprite_cache == null or _sprite_cache.draw_building(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, ghost_opacity, ghost_progress) == 0:  # Completed cards use the cached quad with alpha modulation.
+				WorldEntityArt.draw_building_card(self, preview_center, footprint, _manager.selected_definition, _manager.rotation, ghost_opacity, ghost_progress)  # Procedural ghost, also used for unfinished stages.
 		var valid_state: int = _manager.preview_valid  # Read integer placement validity.
 		var pulse: float = 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.0045) if dragging == 1 else 0.4  # Gentle smooth breathing while held.
 		var glow_rgb: Color = Color(0.20, 0.92, 0.46) if valid_state == 1 else Color(1.0, 0.20, 0.16)  # Green valid / red invalid hue.

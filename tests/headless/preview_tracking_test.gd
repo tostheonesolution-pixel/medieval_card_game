@@ -59,7 +59,7 @@ func _run_all() -> void:  # No preview throttle, delay or interpolation is permi
 	_manager.bank.level = 3  # Unlock all definitions.
 	_manager.performance.tier = PerformanceGovernor.TIER_CRITICAL  # Worst-case adaptive performance tier.
 	_manager.performance._evaluation_elapsed = -100.0  # Keep critical tier while verifying preview immunity.
-	_check(int(_manager.performance.get_animation_interval() == 0.10 and not _manager.performance.has_method("get_preview_interval")), "critical animation tier remains active but placement preview has no throttled interval API")  # Preview unthrottled.
+	_check(int(is_zero_approx(_manager.performance.get_animation_interval()) and not _manager.performance.has_method("get_preview_interval")), "visible animation stays frame-synchronized and placement preview has no throttled interval API")  # Preview unthrottled.
 	var viewport_center: Vector2 = _camera.get_viewport_rect().size * 0.5  # Screen center.
 	var screen_a: Vector2 = viewport_center + Vector2(-360.0, -220.0)  # Pointer point A.
 	var screen_b: Vector2 = viewport_center + Vector2(170.0, 150.0)  # Pointer point B across grid cells.
